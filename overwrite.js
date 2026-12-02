@@ -2,8 +2,8 @@
  * 代理分流覆写脚本（动态主组名版 + 广告拦截 + 漏网之鱼 + 节点倍率分组）
  * 说明：
  * 1. 不包含任何真实节点信息，节点来自订阅；
- * 2. 组顺序：主策略组 -> 自动选择 -> 漏网之鱼 -> 广告拦截 -> 节点倍率组；
- *    故障转移若开启，放在最后；
+ * 2. 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截；
+ *    故障转移若开启，放在其后；倍率子组放在最末尾；
  * 3. 主策略组名称根据原配置动态获取，并自动替换原标记；
  * 4. DNS 使用海外 Cloudflare；
  * 5. 分流规则完整保留，目标组名动态替换；
@@ -12,6 +12,7 @@
  * 8. 新增：按节点名称中的倍率（x0.1 / X1.0 / ×0.1 / 1.0× 等）自动生成倍率分类组；
  * 9. 新增：自动选择倍率过滤开关，开启后超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择；
  * 10. AUTO_SELECT_MAX_RATIO 默认 2，可在代码顶部改为 4 / 5 / 6 等。
+ * 11. 节点倍率总览组放在自动选择下面、漏网之鱼上面；倍率子组放在最末尾。
  */
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
@@ -230,7 +231,16 @@ function main(config) {
     });
   }
 
-  // 3) 漏网之鱼
+  // 分离出「节点倍率」总览组与各倍率子组
+  const ratioOverviewGroup = ratioGroups.find((g) => g.name === RATIO_GROUP_NAME) || null;
+  const ratioSubGroups = ratioGroups.filter((g) => g.name !== RATIO_GROUP_NAME);
+
+  // 3) 节点倍率总览组（只放总览组，不含子组）—— 放在自动选择下面、漏网之鱼上面
+  if (ratioOverviewGroup) {
+    groups.push(ratioOverviewGroup);
+  }
+
+  // 4) 漏网之鱼
   const finalProxies = [mainGroup];
   if (ratioGroups.length > 0) finalProxies.push(RATIO_GROUP_NAME);
   if (enableAuto) finalProxies.push('自动选择');
@@ -243,18 +253,13 @@ function main(config) {
     proxies: finalProxies,
   });
 
-  // 4) 广告拦截
+  // 5) 广告拦截
   if (enableAdblock) {
     groups.push({
       name: ADBLOCK_GROUP_NAME,
       type: 'select',
       proxies: ['REJECT', 'DIRECT', mainGroup],
     });
-  }
-
-  // 5) 节点倍率组（子组 + 总览组）
-  if (ratioGroups.length > 0) {
-    groups.push(...ratioGroups);
   }
 
   // 6) 故障转移（若开启，放在最后，避免占用用户指定的前 5 个位置）
@@ -266,6 +271,11 @@ function main(config) {
       url: 'http://www.gstatic.com/generate_204',
       interval: 7200,
     });
+  }
+
+  // 7) 倍率子组（倍率 x0.x 等）放到整组列表最末尾
+  if (ratioSubGroups.length > 0) {
+    groups.push(...ratioSubGroups);
   }
 
   config['proxy-groups'] = groups;
