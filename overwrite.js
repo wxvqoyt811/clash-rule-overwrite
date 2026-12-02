@@ -16,6 +16,13 @@
  *   广告拦截主库                        : REIJI007/AdBlock_Rule_For_Clash
  *   ShellClash 补充列表                 : UlinoyaPed/ShellClash（dev 分支）
  *
+ * ===== 已停用的规则集 =====
+ *   chinadomain_37（ACL4SSR1 ChinaDomain.list）
+ *   原因：该列表内含 googleapis.cn / google Play 相关域名，而「直连类」规则排在「代理类」之前，
+ *         会把 Play 商店下载流量强制走 DIRECT，导致无法下载/更新应用。
+ *   处理：整块 provider 已注释（RULE-SET 行自动不再生成）；Play 域名已在最前面单独走代理。
+ *   如需恢复：取消 DIRECT 分类里 chinadomain_37 的注释即可。
+ *
  * ===== 规则集类型速查 =====
  * behavior（规则内容行为）：
  *   classical : 域名/IP/关键字混合规则，最通用，适合 ACL4SSR 全量列表
@@ -407,13 +414,22 @@ const RULE_PROVIDER_GROUPS = {
       url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/direct.list',
       format: 'text',
     },
-    // ACL4SSR1 国内域名大集合：覆盖绝大多数国内站点与第三方 CDN
-    // 类型：classical + text 文本
-    {
-      name: 'chinadomain_37',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/ChinaDomain.list',
-      format: 'text',
-    },
+
+    // ================== 已停用：chinadomain_37 ==================
+    // 停用原因：ChinaDomain.list 内含 googleapis.cn / Google Play 相关域名，
+    // 而「直连类」规则排在「代理类」之前，会把 Play 商店的下载与校验请求强制 DIRECT，
+    // 表现为 Play 商店能打开、但下载/更新应用卡住或报错。
+    // 恢复方法：把下面整块 { ... } 取消注释（RULE-SET 行由本数组自动生成，会一并恢复）。
+    //
+    // // ACL4SSR1 国内域名大集合：覆盖绝大多数国内站点与第三方 CDN
+    // // 类型：classical + text 文本
+    // {
+    //   name: 'chinadomain_37',
+    //   url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/ChinaDomain.list',
+    //   format: 'text',
+    // },
+    // ==========================================================
+
     // ACL4SSR1 国内大厂 IP 段：阿里/腾讯/百度/字节等自有 IP，避免 GEOIP 误判
     // 类型：ipcidr（只放 IP-CIDR 段，匹配最快）
     {
@@ -635,8 +651,10 @@ const RULE_PROVIDER_GROUPS = {
 
 // ==================== 固定规则（不依赖订阅，永远生效） ====================
 
-// 本地/内网固定直连：.local、AdGuard 本地注入、私有与保留 IPv6/IPv4 段
+// 放在最前：本地/内网直连 + Google Play 优先走代理
+// 注意：__MAIN_GROUP__ 会在 buildProxyRules 中替换成动态主策略组名
 const FIXED_RULES_HEAD = [
+  // ---- 本地 / 内网：固定直连 ----
   'DOMAIN-SUFFIX,local,DIRECT', // mDNS / 局域网域名
   'DOMAIN,injections.adguard.org,DIRECT', // AdGuard 本地证书注入
   'DOMAIN,local.adguard.org,DIRECT', // AdGuard 本地过滤域名
@@ -647,12 +665,12 @@ const FIXED_RULES_HEAD = [
   'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve', // 运营商级 NAT（Tailscale 等）
   'IP-CIDR,224.0.0.0/4,DIRECT,no-resolve', // 组播
   'IP-CIDR6,fe80::/10,DIRECT,no-resolve', // IPv6 链路本地
-];
 
-// 放在 GEOIP,CN 之前，避免 Play 商店域名解析到国内 IP 后被误判直连
-const FIXED_RULES_TAIL = [
-  'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__', // Google Play 服务域名（国内解析）
-  'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,__MAIN_GROUP__', // Google Play 商店下载域名（IDN 形式）
+  // ---- Google Play：必须抢在直连列表之前走代理，否则下载/更新会失败 ----
+  'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__', // Play 服务域名（国内解析别名）
+  'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,__MAIN_GROUP__', // Play 商店下载域名（IDN 形式）
+  'DOMAIN,play.google.com,__MAIN_GROUP__', // Play 商店网页/接口
+  'DOMAIN,android.clients.google.com,__MAIN_GROUP__', // Play 商店客户端接口（下载校验）
 ];
 
 /**
@@ -687,10 +705,14 @@ function buildRuleProviders(enableAdblock) {
 
 /**
  * 生成 rules
- * 顺序：固定直连 -> 广告拦截 -> 直连类 -> 代理类 -> Play 商店 -> GEOIP,CN 直连 -> MATCH 漏网之鱼
+ * 顺序：固定规则(内网直连 + Play 走代理) -> 广告拦截 -> 直连类 -> 代理类
+ *       -> GEOIP,CN 直连 -> MATCH 漏网之鱼
  */
 function buildProxyRules(mainGroup, enableAdblock) {
-  const rules = [...FIXED_RULES_HEAD];
+  // 固定规则里的 __MAIN_GROUP__ 统一替换为动态主组名
+  const rules = FIXED_RULES_HEAD.map((line) =>
+    line.replace(/__MAIN_GROUP__/g, mainGroup)
+  );
 
   // 1) 广告拦截规则集：先拦，避免广告域名命中后面的直连/代理
   if (enableAdblock) {
@@ -709,15 +731,10 @@ function buildProxyRules(mainGroup, enableAdblock) {
     rules.push(`RULE-SET,${p.name},${mainGroup}`);
   });
 
-  // 4) Play 商店域名兜底（放在 GEOIP,CN 之前）
-  FIXED_RULES_TAIL.forEach((line) => {
-    rules.push(line.replace(/__MAIN_GROUP__/g, mainGroup));
-  });
-
-  // 5) 国内 IP 直连兜底：能减少不必要的代理流量
+  // 4) 国内 IP 直连兜底：能减少不必要的代理流量
   rules.push('GEOIP,CN,DIRECT');
 
-  // 6) 未命中任何规则 -> 漏网之鱼组
+  // 5) 未命中任何规则 -> 漏网之鱼组
   rules.push(`MATCH,${FINAL_GROUP_NAME}`);
 
   return rules;
