@@ -11,8 +11,9 @@
  * 7. 可通过 广告拦截 开关决定是否启用广告拦截；
  * 8. 新增：按节点名称中的倍率（x0.1 / X1.0 / ×0.1 / 1.0× 等）自动生成倍率分类组；
  * 9. 新增：自动选择倍率过滤开关，开启后超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择；
- * 10. AUTO_SELECT_MAX_RATIO 默认 2，可在代码顶部改为 4 / 5 / 6 等。
- * 11. 节点倍率总览组放在自动选择下面、漏网之鱼上面；倍率子组放在最末尾。
+ * 10. AUTO_SELECT_MAX_RATIO 默认 2，可在代码顶部改为 4 / 5 / 6 等；
+ * 11. 节点倍率总览组放在自动选择下面、漏网之鱼上面；倍率子组放在最末尾；
+ * 12. 新增：支持中文「倍」倍率写法（如 -0.1 倍 / － 0.2 倍 / -0.3倍）。
  */
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
@@ -55,17 +56,28 @@ const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到�
  * 支持格式：
  *   x0.1 / X1.0 / ×0.1 / *0.1 / Ｘ0.1 / ｘ0.1
  *   0.1x / 1.0X / 0.1× / 1.0* / 0.1Ｘ / 1.0ｘ
+ *   中文「倍」：0.1倍 / 0.2 倍 / -0.3 倍 / － 0.2 倍（忽略数字前的负号或分隔符）
  * 匹配失败返回 null。
  */
 function extractRatio(name) {
   if (typeof name !== 'string') return null;
 
+  // 将全角数字（０-９）、全角小数点（．）统一为半角，提升兼容性
+  const normalized = name
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, '.');
+
   // 前置倍率：x/X/×/*/Ｘ/ｘ 后跟数字，允许中间空格
-  let m = name.match(/(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)/);
+  let m = normalized.match(/(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)/);
   if (m) return m[1];
 
-  // 后置倍率：数字后跟 x/X/×/*/Ｘ/ｘ
-  m = name.match(/(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ]/);
+  // 后置倍率（符号）：数字后跟 x/X/×/*/Ｘ/ｘ
+  m = normalized.match(/(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ]/);
+  if (m) return m[1];
+
+  // 后置倍率（中文「倍」）：数字后跟「倍」，忽略数字前的负号/分隔符
+  // 例如 -0.1 倍 / － 0.2 倍 / -0.3倍
+  m = normalized.match(/(\d+(?:\.\d+)?)\s*倍/);
   if (m) return m[1];
 
   return null;
