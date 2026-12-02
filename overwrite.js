@@ -1,20 +1,31 @@
 /**
  * 代理分流覆写脚本（动态主组名 + 订阅规则集分类 + 广告拦截 + 漏网之鱼 + 倍率分组）
  *
- * 说明：
- * 1. 不包含任何真实节点信息，节点来自订阅；
- * 2. 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截；
- *    故障转移若开启放在其后；倍率子组放在最末尾；
- * 3. 主策略组名称根据原配置动态获取，并自动替换原标记；
- * 4. DNS 使用海外 Cloudflare；
- * 5. rule-providers 来自「六扇门订阅」YAML，按分类集中管理（广告拦截 / 直连 / 代理）：
- *      广告拦截 -> 广告拦截组（REJECT 优先）
- *      直连     -> DIRECT
- *      代理     -> 主策略组（走节点）
- *    新增/删除规则集只需在对应分类数组里增删一行，规则会自动同步生成；
- * 6. 支持按节点名称倍率（x0.1 / 1.0X / -0.3 倍 等）自动生成倍率分类组；
- * 7. 自动选择默认过滤倍率 > AUTO_SELECT_MAX_RATIO 的节点；
- * 8. 可通过 过滤信息节点 / 广告拦截 / 节点倍率 / 自动选择倍率过滤 开关控制行为。
+ * 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截
+ *         -> 故障转移(可选) -> 倍率子组(最末尾)
+ *
+ * 规则来源：全部来自「六扇门订阅」YAML 的 rule-providers，按分类集中管理：
+ *   广告拦截[]  -> 广告拦截组（默认 REJECT，可手切 DIRECT）
+ *   直连[]      -> DIRECT
+ *   代理[]      -> 主策略组（走节点）
+ * 末尾 GEOIP,CN,DIRECT 兜底，MATCH -> 漏网之鱼
+ *
+ * 规则集仓库：
+ *   ACL4SSR 系（直连/媒体/平台/AI 等）  : wxvqoyt811/ACL4SSR1（master 分支）
+ *   cmliu 系（Play 商店/CFnat/AI 补充等）: cmliu/ACL4SSR（main 分支）
+ *   广告拦截主库                        : REIJI007/AdBlock_Rule_For_Clash
+ *   ShellClash 补充列表                 : UlinoyaPed/ShellClash（dev 分支）
+ *
+ * ===== 规则集类型速查 =====
+ * behavior（规则内容行为）：
+ *   classical : 域名/IP/关键字混合规则，最通用，适合 ACL4SSR 全量列表
+ *   ipcidr    : 只允许 IP-CIDR 规则，纯 IP 段列表，匹配开销最小
+ *   domain    : 只允许纯域名规则（本配置未使用）
+ * format（文件格式）：
+ *   yaml : 明文 YAML 列表，可读性好，Clash/mihomo 都支持（默认）
+ *   text : 明文逐行文本，一行一条规则，体积小
+ *   mrs  : mihomo 私有二进制格式，加载最快、体积最小，仅 mihomo 内核支持
+ * 若某条规则集换个格式，需要同步改 url 里对应文件的扩展名。
  */
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
@@ -46,25 +57,31 @@ const ruleOptionsEnable = {
   自动选择倍率过滤: true, // true=超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择
 };
 
+// 订阅里的「剩余流量 / 套餐到期」等信息节点，匹配到即视为信息节点
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
 
 /**
  * 从节点名称中提取倍率。
  * 支持：x0.1 / X1.0 / ×0.1 / *0.1 / 0.1x / 1.0X / 0.1倍 / -0.3 倍（全角数字亦可）
+ * 匹配失败返回 null。
  */
 function extractRatio(name) {
   if (typeof name !== 'string') return null;
 
+  // 全角数字、全角小数点统一成半角，提升兼容性
   const normalized = name
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/．/g, '.');
 
+  // 前置倍率：x/X/×/*/Ｘ/ｘ 后跟数字
   let m = normalized.match(/(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)/);
   if (m) return m[1];
 
+  // 后置倍率（符号）：数字后跟 x/X/×/*/Ｘ/ｘ
   m = normalized.match(/(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ]/);
   if (m) return m[1];
 
+  // 后置倍率（中文「倍」）：忽略数字前的负号/分隔符
   m = normalized.match(/(\d+(?:\.\d+)?)\s*倍/);
   if (m) return m[1];
 
@@ -72,7 +89,8 @@ function extractRatio(name) {
 }
 
 /**
- * 动态获取主策略组名称（原配置第一个 select 组名，替换掉原始标记）
+ * 动态获取主策略组名称
+ * 优先取原配置中第一个 select 组名；若名称含原始标记则替换为通用名；取不到回退通用名。
  */
 function getMainGroupName(config) {
   const normalizeName = (name) => {
@@ -107,10 +125,10 @@ function main(config) {
 
   const mainGroup = getMainGroupName(config);
 
-  // 动态加入主策略组开关
+  // 动态加入主策略组开关（客户端里显示为一个可选策略条目）
   ruleOptionsEnable[mainGroup] = true;
 
-  // 非策略组开关需要从 Bettbox 策略组开关中排除
+  // 非策略组开关需要从 Bettbox 的策略组开关列表中排除
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
     (key) =>
       key !== '过滤信息节点' &&
@@ -120,10 +138,13 @@ function main(config) {
   );
 
   const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
+
+  // 基础有效性过滤：非对象或 name 非字符串的一律剔除
   const validProxies = rawProxies.filter(
     (proxy) => proxy && typeof proxy.name === 'string'
   );
 
+  // 根据开关决定是否移除「剩余流量 / 距离下次重置 / 套餐到期」信息节点
   const enableFilterInfo = ruleOptionsEnable.过滤信息节点 !== false;
   const proxies = enableFilterInfo
     ? validProxies.filter((proxy) => !INFO_PROXY_REGEX.test(proxy.name))
@@ -136,7 +157,7 @@ function main(config) {
 
   // ========== 按倍率解析节点 ==========
   const enableRatio = ruleOptionsEnable.节点倍率 !== false && proxyNames.length > 0;
-  const ratioMap = new Map();
+  const ratioMap = new Map(); // 倍率字符串（如 "0.1"）-> 节点名数组
   if (enableRatio) {
     proxies.forEach((proxy) => {
       const ratio = extractRatio(proxy.name);
@@ -147,13 +168,15 @@ function main(config) {
     });
   }
 
-  const ratioGroups = [];
-  const ratioGroupNames = [];
+  const ratioGroups = []; // 倍率子组 + 总览组
+  const ratioGroupNames = []; // 用于总览组引用
   if (ratioMap.size > 0) {
+    // 按倍率数值从小到大排序
     const sortedRatios = Array.from(ratioMap.keys()).sort(
       (a, b) => parseFloat(a) - parseFloat(b)
     );
 
+    // 每个倍率一个 select 子组
     sortedRatios.forEach((ratio) => {
       const groupName = `倍率 x${ratio}`;
       ratioGroupNames.push(groupName);
@@ -164,6 +187,7 @@ function main(config) {
       });
     });
 
+    // 总览组：聚合各倍率子组，方便主策略组一键切换
     ratioGroups.push({
       name: RATIO_GROUP_NAME,
       type: 'select',
@@ -177,21 +201,23 @@ function main(config) {
   const enableAdblock = ruleOptionsEnable.广告拦截 !== false;
 
   // ========== 自动选择倍率过滤 ==========
+  // 开启时：倍率 <= AUTO_SELECT_MAX_RATIO 或无倍率标识的节点进入自动选择
   const enableAutoRatioFilter = ruleOptionsEnable.自动选择倍率过滤 !== false;
   let autoTestProxies = proxyNames;
   if (enableAutoRatioFilter) {
     autoTestProxies = proxyNames.filter((name) => {
       const ratio = extractRatio(name);
-      if (ratio === null) return true;
+      if (ratio === null) return true; // 无倍率标识，保留
       return parseFloat(ratio) <= AUTO_SELECT_MAX_RATIO;
     });
+    // 保底：过滤后为空则回退全部节点，避免配置校验失败
     if (autoTestProxies.length === 0) autoTestProxies = proxyNames;
   }
   // ========== 自动选择倍率过滤结束 ==========
 
   const groups = [];
 
-  // 1) 主策略组
+  // 1) 主策略组：自动选择 / 故障转移 / 倍率总览 / 全部节点
   const selectProxies = [];
   if (enableAuto) selectProxies.push('自动选择');
   if (enableFallback) selectProxies.push('故障转移');
@@ -205,7 +231,7 @@ function main(config) {
     icon: 'https://ronancat.com/icons/clash/v2/fallback.png',
   });
 
-  // 2) 自动选择（带倍率过滤）
+  // 2) 自动选择（url-test，带倍率过滤）
   if (enableAuto) {
     groups.push({
       name: '自动选择',
@@ -217,13 +243,14 @@ function main(config) {
     });
   }
 
+  // 分离「节点倍率」总览组与各倍率子组
   const ratioOverviewGroup = ratioGroups.find((g) => g.name === RATIO_GROUP_NAME) || null;
   const ratioSubGroups = ratioGroups.filter((g) => g.name !== RATIO_GROUP_NAME);
 
-  // 3) 节点倍率总览组
+  // 3) 节点倍率总览组（放在自动选择下面、漏网之鱼上面）
   if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
 
-  // 4) 漏网之鱼
+  // 4) 漏网之鱼（未命中任何规则时的兜底出口）
   const finalProxies = [mainGroup];
   if (ratioGroups.length > 0) finalProxies.push(RATIO_GROUP_NAME);
   if (enableAuto) finalProxies.push('自动选择');
@@ -236,7 +263,7 @@ function main(config) {
     proxies: finalProxies,
   });
 
-  // 5) 广告拦截
+  // 5) 广告拦截（REJECT 优先，可手切 DIRECT 放行）
   if (enableAdblock) {
     groups.push({
       name: ADBLOCK_GROUP_NAME,
@@ -245,7 +272,7 @@ function main(config) {
     });
   }
 
-  // 6) 故障转移
+  // 6) 故障转移（fallback，按顺序取第一个可用节点）
   if (enableFallback) {
     groups.push({
       name: '故障转移',
@@ -256,30 +283,30 @@ function main(config) {
     });
   }
 
-  // 7) 倍率子组放最末尾
+  // 7) 倍率子组放整组列表最末尾，不占用前 5 个固定位置
   if (ratioSubGroups.length > 0) groups.push(...ratioSubGroups);
 
   config['proxy-groups'] = groups;
 
-  // ===== 规则集 + 规则（全部来自订阅 YAML，按分类自动生成）=====
+  // ===== 规则集 + 规则（按分类自动生成，见文件末尾）=====
   config['rule-providers'] = buildRuleProviders(enableAdblock);
   config.rules = buildProxyRules(mainGroup, enableAdblock);
 
   config.mode = 'rule';
-  config['unified-delay'] = true;
-  config['tcp-concurrent'] = true;
+  config['unified-delay'] = true; // 统一延迟测速口径，避免握手差异导致排序失真
+  config['tcp-concurrent'] = true; // 多 IP 域名并发连接，择优
   config.ipv6 = true;
 
-  // DNS 使用海外 Cloudflare
+  // DNS 使用海外 Cloudflare（fake-ip 模式，避免 DNS 污染）
   config.dns = {
     enable: true,
     ipv6: true,
-    'default-nameserver': ['1.1.1.1', '1.0.0.1'],
+    'default-nameserver': ['1.1.1.1', '1.0.0.1'], // 仅用于解析 DNS 服务器域名本身
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/16',
     'use-hosts': true,
-    'respect-rules': true,
-    'proxy-server-nameserver': ['1.1.1.1', '1.0.0.1'],
+    'respect-rules': true, // DNS 查询本身也走分流规则
+    'proxy-server-nameserver': ['1.1.1.1', '1.0.0.1'], // 解析节点域名用，避免鸡生蛋问题
     nameserver: ['https://cloudflare-dns.com/dns-query', 'https://1.1.1.1/dns-query'],
     fallback: ['1.1.1.1', '1.0.0.1'],
     'fallback-filter': {
@@ -295,101 +322,132 @@ function main(config) {
 }
 
 // ==================== 规则集分类（同分类的链接放在一起） ====================
-// 想调整某条规则集的走向，只需把它在下面数组之间移动：
+// 调整走向只需在三个数组之间移动整行：
 //   广告拦截[] -> 广告拦截组
 //   直连[]     -> DIRECT
 //   代理[]     -> 主策略组（走节点）
+// 未写 path 的会自动推导为 ./ruleset/<name>.<ext>（text->list / mrs->mrs / 其他->yaml）
 
 const ADBLOCK_CATEGORY = '广告拦截';
 const DIRECT_CATEGORY = '直连';
 const PROXY_CATEGORY = '代理';
 
 const RULE_PROVIDER_GROUPS = {
-  // ---------- 广告拦截：REJECT 优先 ----------
+  // ==========================================================
+  // 一、广告拦截：REJECT 优先（目标组「广告拦截」）
+  // ==========================================================
   [ADBLOCK_CATEGORY]: [
-    // 主广告拦截库（mrs 二进制，更新快）
+    // 网页/APP 通用广告域名拦截库（REIJI007 维护）
+    // 类型：classical + mrs 二进制；更新最频繁（1200s），体积小、加载快
     {
       name: 'adblock_mrs',
       url: 'https://cdn.jsdelivr.net/gh/REIJI007/AdBlock_Rule_For_Clash@main/adblock_reject.mrs',
       format: 'mrs',
       interval: 1200,
     },
-    // ACL4SSR 网页广告 / 应用内广告 / 破解拦截
+    // ACL4SSR1 网页广告：横幅、弹窗、统计脚本域名（doubleclick、adsrvmedia 等）
+    // 类型：classical + text 文本
     {
       name: 'banad_4',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/BanAD.list',
       format: 'text',
     },
+    // ACL4SSR1 应用内广告：APP 内置广告 SDK / 统计埋点（友盟、mopub、vungle 等）
+    // 类型：classical + text 文本
     {
       name: 'banprogramad_5',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/BanProgramAD.list',
       format: 'text',
     },
+    // cmliu Adobe 列表：拦截 Adobe 全家桶授权/破解验证与更新检查域名
+    // 类型：classical + text 文本（本质是 REJECT 域名清单）
     {
       name: 'adobe_40',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/adobe.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/adobe.list',
       format: 'text',
     },
+    // cmliu IDM 列表：拦截 IDM 破解/激活校验域名，防弹窗与失效
+    // 类型：classical + text 文本（REJECT 域名清单）
     {
       name: 'idm_41',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/IDM.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list',
       format: 'text',
     },
   ],
 
-  // ---------- 直连：原「🎯 全球直连」及同义规则 ----------
+  // ==========================================================
+  // 二、直连：原「🎯 全球直连」及同义规则（目标 DIRECT）
+  // ==========================================================
   [DIRECT_CATEGORY]: [
-    // 局域网 / 保留地址
+    // 局域网 / 私有地址：192.168/16、10/8、172.16/12、.lan、mDNS、路由器后台等
+    // 类型：classical + text 文本（域名 + IP-CIDR 混合）
     {
       name: 'localareanetwork_2',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/LocalAreaNetwork.list',
       format: 'text',
     },
+    // 保留/非标 IP 段白名单（0.0.0.0/8、240.0.0.0/4 等），避免被误判进代理
+    // 类型：classical + text 文本（以 IP-CIDR 为主）
     {
       name: 'unban_3',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/UnBan.list',
       format: 'text',
     },
+    // Cloudflare 优选 IP / CFnat 相关域名：这类地址再走代理只会绕远，直接直连
+    // 类型：classical + text 文本
     {
       name: 'cfnat_1',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/refs/heads/main/Clash/CFnat.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list',
       format: 'text',
     },
-    // 国内域名 / 国内公司 IP
+    // ShellClash 通用国内直连清单：常见国内网站/CDN 域名集合
+    // 类型：classical + text 文本
     {
       name: 'direct_36',
       url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/direct.list',
       format: 'text',
     },
+    // ACL4SSR1 国内域名大集合：覆盖绝大多数国内站点与第三方 CDN
+    // 类型：classical + text 文本
     {
       name: 'chinadomain_37',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/ChinaDomain.list',
       format: 'text',
     },
+    // ACL4SSR1 国内大厂 IP 段：阿里/腾讯/百度/字节等自有 IP，避免 GEOIP 误判
+    // 类型：ipcidr（只放 IP-CIDR 段，匹配最快）
     {
       name: 'chinacompanyip_38',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/ChinaCompanyIp.yaml',
       behavior: 'ipcidr',
     },
-    // 国内媒体 / Steam 国区 / B 站
+    // 国内视频/媒体：爱奇艺、优酷、腾讯视频、抖音、快手等，直连才不卡
+    // 类型：classical + text 文本
     {
       name: 'chinamedia_31',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/ChinaMedia.list',
       format: 'text',
     },
+    // Steam 国区（完美世界/CDN）下载与商店域名，直连下载速度更快、不吃流量
+    // 类型：classical + yaml 列表
     {
       name: 'steamcn_8',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/SteamCN.yaml',
     },
+    // 哔哩哔哩主站 / 直播 / CDN 域名（bilibili.com、bilivideo.com 等）
+    // 类型：classical + yaml 列表
     {
       name: 'bilibili_30',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Bilibili.yaml',
     },
+    // 哔哩哔哩港澳台版（bilibili.tv 等）域名，原订阅该组即全球直连
+    // 类型：classical + yaml 列表
     {
       name: 'bilibilihmt_29',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/BilibiliHMT.yaml',
     },
-    // 下载
+    // 常见下载站 / 软件源 / 网盘下载域名，直连更省流量
+    // 类型：classical + text 文本
     {
       name: 'download_39',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Download.list',
@@ -397,127 +455,176 @@ const RULE_PROVIDER_GROUPS = {
     },
   ],
 
-  // ---------- 代理：走节点（主策略组） ----------
+  // ==========================================================
+  // 三、代理：走节点（目标 = 主策略组，即「代理」/ 原主组名）
+  // ==========================================================
   [PROXY_CATEGORY]: [
-    // 应用商店 / 谷歌
+    // Google Play 商店：下载/校验域名（services.googleapis.cn、xn--ngstr-lra8j.com 等）
+    // 类型：classical + text 文本
     {
       name: 'playstore_0',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/refs/heads/main/Clash/PlayStore.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list',
       format: 'text',
     },
+    // Google 中国可访问域名（google.cn、gstatic.cn 等）：走节点保证与其它 Google 服务一致
+    // 类型：classical + yaml 列表
     {
       name: 'googlecn_7',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/GoogleCN.yaml',
     },
+    // Google FCM 推送（mtalk.google.com、firebase 等）：走节点才能收到境外 App 推送
+    // 类型：classical + yaml 列表
     {
       name: 'googlefcm_6',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/GoogleFCM.yaml',
     },
-    // 即时通讯
+    // Telegram：域名 + 官方 IP 段（91.108.x、149.154.x，带 no-resolve），一次覆盖全部 TG 流量
+    // 类型：classical + yaml 列表（域名与 IP-CIDR 混合）
     {
       name: 'telegram_13',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Telegram.yaml',
     },
-    // AI 服务
+    // OpenAI / ChatGPT 域名（含 chatgpt.com、oaistatic、oaiusercontent）
+    // 类型：classical + yaml 列表
     {
       name: 'openai_14',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/OpenAi.yaml',
     },
+    // 通用 AI 服务集合：Gemini、Perplexity、Grok、Character.AI 等境外 AI 站点
+    // 类型：classical + text 文本
     {
       name: 'ai_15',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/refs/heads/main/Clash/ai.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/ai.list',
       format: 'text',
     },
+    // Microsoft Copilot（copilot.microsoft.com 等）域名
+    // 类型：classical + text 文本
     {
       name: 'copilot_16',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/Copilot.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Copilot.list',
       format: 'text',
     },
+    // GitHub Copilot 及其后端域名（单独拆分，便于和 Copilot 分开维护）
+    // 类型：classical + text 文本
     {
       name: 'githubcopilot_17',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/GithubCopilot.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/GithubCopilot.list',
       format: 'text',
     },
+    // Anthropic Claude（claude.ai、anthropic.com）域名
+    // 类型：classical + text 文本
     {
       name: 'claude_18',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/Claude.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Claude.list',
       format: 'text',
     },
-    // Cloudflare 网段
+    // Cloudflare 全量 IP 段：让走 CF 的站点/节点流量统一从代理出，规避直连被阻断
+    // 类型：classical + text 文本（内容实际是 IP-CIDR，故放在代理类靠后位置）
     {
       name: 'cloudflarecidr_19',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/CloudflareCIDR.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list',
       format: 'text',
     },
-    // 流媒体
+    // YouTube / Google 视频相关域名（ytimg、googlevideo 等）
+    // 类型：classical + yaml 列表
     {
       name: 'youtube_26',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/YouTube.yaml',
     },
+    // Netflix 域名（含 nflxvideo 等流媒体 CDN）
+    // 类型：classical + yaml 列表
     {
       name: 'netflix_27',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Netflix.yaml',
     },
+    // 巴哈姆特动画疯（台湾站）域名
+    // 类型：classical + yaml 列表
     {
       name: 'bahamut_28',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Bahamut.yaml',
     },
+    // 需代理的国外流媒体/媒体域名集合（Disney+、HBO、Spotify 等）
+    // 类型：classical + text 文本
     {
       name: 'proxymedia_32',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/ProxyMedia.list',
       format: 'text',
     },
+    // Emby 媒体服务器域名（自建/私有 Emby 走代理访问）
+    // 类型：classical + text 文本
     {
       name: 'emby_33',
-      url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR/main/Clash/Emby.list',
+      url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Emby.list',
       format: 'text',
     },
-    // 微软 / 苹果 / 音乐 / 游戏平台
+    // Bing 搜索域名（cn.bing.com 除外，那条在内网/直连规则里已处理）
+    // 类型：classical + yaml 列表
     {
       name: 'bing_9',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Bing.yaml',
     },
+    // OneDrive 同步相关域名
+    // 类型：classical + yaml 列表
     {
       name: 'onedrive_10',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/OneDrive.yaml',
     },
+    // 微软通用服务域名（Live、Office、MSN 等）
+    // 类型：classical + yaml 列表
     {
       name: 'microsoft_11',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Microsoft.yaml',
     },
+    // 苹果服务域名：iCloud、App Store、OCSP 证书校验、mzstatic 等
+    // 类型：classical + yaml 列表
     {
       name: 'apple_12',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Apple.yaml',
     },
+    // 网易云音乐域名（海外访问时走节点解除区域限制；国内 IP 仍由 GEOIP,CN 兜底直连）
+    // 类型：classical + yaml 列表
     {
       name: 'neteasemusic_20',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/NetEaseMusic.yaml',
     },
+    // Epic 游戏商店 / 启动器域名
+    // 类型：classical + yaml 列表
     {
       name: 'epic_21',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Epic.yaml',
     },
+    // EA Origin 平台域名
+    // 类型：classical + yaml 列表
     {
       name: 'origin_22',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Origin.yaml',
     },
+    // 索尼 PSN / PlayStation 服务域名
+    // 类型：classical + yaml 列表
     {
       name: 'sony_23',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Sony.yaml',
     },
+    // Steam 国际站（商店/社区/好友），国区下载已由 steamcn_8 单独直连
+    // 类型：classical + yaml 列表
     {
       name: 'steam_24',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Steam.yaml',
     },
+    // 任天堂 Nintendo / eShop 服务域名
+    // 类型：classical + yaml 列表
     {
       name: 'nintendo_25',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/Ruleset/Nintendo.yaml',
     },
-    // 通用代理列表 / Gfwlist
+    // Gfwlist 转换后的代理域名大集合：境外被封站点总表，放在较后位置做补漏
+    // 类型：classical + yaml 列表
     {
       name: 'proxygfwlist_34',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/ProxyGFWlist.yaml',
     },
+    // ShellClash 需代理域名清单：与 Gfwlist 互补，补齐新站/小众站
+    // 类型：classical + text 文本
     {
       name: 'proxy_35',
       url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/proxy.list',
@@ -526,32 +633,37 @@ const RULE_PROVIDER_GROUPS = {
   ],
 };
 
-// 固定规则（内网 / 本地 / Play 商店域名），不依赖订阅
+// ==================== 固定规则（不依赖订阅，永远生效） ====================
+
+// 本地/内网固定直连：.local、AdGuard 本地注入、私有与保留 IPv6/IPv4 段
 const FIXED_RULES_HEAD = [
-  'DOMAIN-SUFFIX,local,DIRECT',
-  'DOMAIN,injections.adguard.org,DIRECT',
-  'DOMAIN,local.adguard.org,DIRECT',
-  'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
-  'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
-  'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
-  'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
-  'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve',
-  'IP-CIDR,224.0.0.0/4,DIRECT,no-resolve',
-  'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
+  'DOMAIN-SUFFIX,local,DIRECT', // mDNS / 局域网域名
+  'DOMAIN,injections.adguard.org,DIRECT', // AdGuard 本地证书注入
+  'DOMAIN,local.adguard.org,DIRECT', // AdGuard 本地过滤域名
+  'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve', // IPv4 回环
+  'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve', // 私有 A 类
+  'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve', // 私有 B 类
+  'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve', // 私有 C 类
+  'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve', // 运营商级 NAT（Tailscale 等）
+  'IP-CIDR,224.0.0.0/4,DIRECT,no-resolve', // 组播
+  'IP-CIDR6,fe80::/10,DIRECT,no-resolve', // IPv6 链路本地
 ];
 
+// 放在 GEOIP,CN 之前，避免 Play 商店域名解析到国内 IP 后被误判直连
 const FIXED_RULES_TAIL = [
-  'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__',
-  'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,__MAIN_GROUP__',
+  'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__', // Google Play 服务域名（国内解析）
+  'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,__MAIN_GROUP__', // Google Play 商店下载域名（IDN 形式）
 ];
 
 /**
- * 生成 rule-providers
+ * 生成 rule-providers（按分类展开成 name -> provider 的映射）
+ * 自动补全 type/behavior/format/path/interval 默认值
  */
 function buildRuleProviders(enableAdblock) {
   const providers = {};
 
   Object.keys(RULE_PROVIDER_GROUPS).forEach((category) => {
+    // 广告拦截关闭时，整组广告规则集都不生成
     if (category === ADBLOCK_CATEGORY && !enableAdblock) return;
 
     RULE_PROVIDER_GROUPS[category].forEach((entry) => {
@@ -560,12 +672,12 @@ function buildRuleProviders(enableAdblock) {
       const ext = fmt === 'text' ? 'list' : fmt === 'mrs' ? 'mrs' : 'yaml';
 
       providers[name] = {
-        type: 'http',
-        behavior: behavior || 'classical',
-        format: fmt,
+        type: 'http', // 远程下载
+        behavior: behavior || 'classical', // 默认混合规则
+        format: fmt, // yaml / text / mrs
         url,
-        path: path || `./ruleset/${name}.${ext}`,
-        interval: interval || 86400,
+        path: path || `./ruleset/${name}.${ext}`, // 本地缓存文件名，按格式推导扩展名
+        interval: interval || 86400, // 默认 24 小时更新
       };
     });
   });
@@ -574,30 +686,38 @@ function buildRuleProviders(enableAdblock) {
 }
 
 /**
- * 生成 rules：广告拦截 -> 广告拦截组；直连 -> DIRECT；其余 -> 主策略组；末尾 GEOIP CN 直连 + MATCH 漏网之鱼
+ * 生成 rules
+ * 顺序：固定直连 -> 广告拦截 -> 直连类 -> 代理类 -> Play 商店 -> GEOIP,CN 直连 -> MATCH 漏网之鱼
  */
 function buildProxyRules(mainGroup, enableAdblock) {
   const rules = [...FIXED_RULES_HEAD];
 
+  // 1) 广告拦截规则集：先拦，避免广告域名命中后面的直连/代理
   if (enableAdblock) {
     RULE_PROVIDER_GROUPS[ADBLOCK_CATEGORY].forEach((p) => {
       rules.push(`RULE-SET,${p.name},${ADBLOCK_GROUP_NAME}`);
     });
   }
 
+  // 2) 直连规则集：彻底走本地网络
   RULE_PROVIDER_GROUPS[DIRECT_CATEGORY].forEach((p) => {
     rules.push(`RULE-SET,${p.name},DIRECT`);
   });
 
+  // 3) 代理规则集：统一进主策略组（走节点）
   RULE_PROVIDER_GROUPS[PROXY_CATEGORY].forEach((p) => {
     rules.push(`RULE-SET,${p.name},${mainGroup}`);
   });
 
+  // 4) Play 商店域名兜底（放在 GEOIP,CN 之前）
   FIXED_RULES_TAIL.forEach((line) => {
     rules.push(line.replace(/__MAIN_GROUP__/g, mainGroup));
   });
 
+  // 5) 国内 IP 直连兜底：能减少不必要的代理流量
   rules.push('GEOIP,CN,DIRECT');
+
+  // 6) 未命中任何规则 -> 漏网之鱼组
   rules.push(`MATCH,${FINAL_GROUP_NAME}`);
 
   return rules;
