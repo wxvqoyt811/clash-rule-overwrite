@@ -1,15 +1,17 @@
 /**
- * 代理分流覆写脚本（动态主组名版 + 广告拦截 + 漏网之鱼）
+ * 代理分流覆写脚本（动态主组名版 + 广告拦截 + 漏网之鱼 + 节点倍率分组）
  * 说明：
  * 1. 不包含任何真实节点信息，节点来自订阅；
- * 2. 保留 主策略组 / 自动选择 / 故障转移；
- * 3. 新增 广告拦截 select 组，默认选中 REJECT，位置在故障转移之后；
- * 4. 新增 漏网之鱼 select 组，位置最后，MATCH 指向它；
- * 5. 主策略组名称根据原配置动态获取，并自动替换原标记；
- * 6. DNS 使用海外 Cloudflare；
- * 7. 分流规则完整保留，目标组名动态替换；
- * 8. 可通过 过滤信息节点 开关决定是否移除订阅信息节点；
- * 9. 可通过 广告拦截 开关决定是否启用广告拦截。
+ * 2. 组顺序：主策略组 -> 自动选择 -> 漏网之鱼 -> 广告拦截 -> 节点倍率组；
+ *    故障转移若开启，放在最后；
+ * 3. 主策略组名称根据原配置动态获取，并自动替换原标记；
+ * 4. DNS 使用海外 Cloudflare；
+ * 5. 分流规则完整保留，目标组名动态替换；
+ * 6. 可通过 过滤信息节点 开关决定是否移除订阅信息节点；
+ * 7. 可通过 广告拦截 开关决定是否启用广告拦截；
+ * 8. 新增：按节点名称中的倍率（x0.1 / X1.0 / ×0.1 / 1.0× 等）自动生成倍率分类组；
+ * 9. 新增：自动选择倍率过滤开关，开启后超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择；
+ * 10. AUTO_SELECT_MAX_RATIO 默认 2，可在代码顶部改为 4 / 5 / 6 等。
  */
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
@@ -29,15 +31,44 @@ const FINAL_GROUP_NAME = '漏网之鱼';
 // 广告规则集名称
 const ADBLOCK_PROVIDER_NAME = 'adblock_mrs';
 
+// 新增：倍率总览组名称
+const RATIO_GROUP_NAME = '节点倍率';
+
+// 新增：自动选择的倍率上限（默认 2，可改为 4 / 5 / 6 等）
+const AUTO_SELECT_MAX_RATIO = 2;
+
 // 固定开关；主策略组开关在 main 中动态加入
 const ruleOptionsEnable = {
   自动选择: true,
   故障转移: false,
   过滤信息节点: false, // true=移除订阅信息节点；false=保留
   广告拦截: true, // true=启用广告拦截组；false=不生成广告拦截组与规则
+  节点倍率: true, // true=启用倍率分组；false=不生成倍率分类组
+  自动选择倍率过滤: true, // true=超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择；false=全部节点可选
 };
 
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
+
+/**
+ * 从节点名称中提取倍率。
+ * 支持格式：
+ *   x0.1 / X1.0 / ×0.1 / *0.1 / Ｘ0.1 / ｘ0.1
+ *   0.1x / 1.0X / 0.1× / 1.0* / 0.1Ｘ / 1.0ｘ
+ * 匹配失败返回 null。
+ */
+function extractRatio(name) {
+  if (typeof name !== 'string') return null;
+
+  // 前置倍率：x/X/×/*/Ｘ/ｘ 后跟数字，允许中间空格
+  let m = name.match(/(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)/);
+  if (m) return m[1];
+
+  // 后置倍率：数字后跟 x/X/×/*/Ｘ/ｘ
+  m = name.match(/(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ]/);
+  if (m) return m[1];
+
+  return null;
+}
 
 /**
  * 动态获取主策略组名称
@@ -86,7 +117,11 @@ function main(config) {
 
   // 非策略组开关需要从 Bettbox 策略组开关中排除
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
-    (key) => key !== '过滤信息节点' && key !== '广告拦截'
+    (key) =>
+      key !== '过滤信息节点' &&
+      key !== '广告拦截' &&
+      key !== '节点倍率' &&
+      key !== '自动选择倍率过滤'
   );
 
   const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
@@ -107,18 +142,75 @@ function main(config) {
   const proxyNames = proxies.map((proxy) => proxy.name);
   const usableNames = proxyNames.length > 0 ? proxyNames : ['DIRECT'];
 
+  // ========== 按倍率解析节点 ==========
+  const enableRatio = ruleOptionsEnable.节点倍率 !== false && proxyNames.length > 0;
+  const ratioMap = new Map(); // 倍率字符串（如 "0.1"、"1.0"） -> 节点名数组
+  if (enableRatio) {
+    proxies.forEach((proxy) => {
+      const ratio = extractRatio(proxy.name);
+      if (ratio !== null) {
+        if (!ratioMap.has(ratio)) ratioMap.set(ratio, []);
+        ratioMap.get(ratio).push(proxy.name);
+      }
+    });
+  }
+
+  const ratioGroups = []; // 倍率子组 + 总览组
+  const ratioGroupNames = []; // 用于主策略组选项
+  if (ratioMap.size > 0) {
+    // 按倍率数值从小到大排序
+    const sortedRatios = Array.from(ratioMap.keys()).sort(
+      (a, b) => parseFloat(a) - parseFloat(b)
+    );
+
+    sortedRatios.forEach((ratio) => {
+      const groupName = `倍率 x${ratio}`;
+      ratioGroupNames.push(groupName);
+      ratioGroups.push({
+        name: groupName,
+        type: 'select',
+        proxies: ratioMap.get(ratio),
+      });
+    });
+
+    // 总览组：聚合各倍率子组，方便主策略组一键切换
+    ratioGroups.push({
+      name: RATIO_GROUP_NAME,
+      type: 'select',
+      proxies: [...ratioGroupNames, 'DIRECT'],
+    });
+  }
+  // ========== 倍率解析结束 ==========
+
   const enableAuto = ruleOptionsEnable.自动选择 !== false && proxyNames.length > 0;
   const enableFallback = ruleOptionsEnable.故障转移 !== false && proxyNames.length > 0;
   const enableAdblock = ruleOptionsEnable.广告拦截 !== false;
 
+  // ========== 自动选择倍率过滤 ==========
+  // 开关开启时：倍率 <= AUTO_SELECT_MAX_RATIO 或 无倍率标识 的节点进入自动选择；
+  // 开关关闭时：所有节点进入自动选择。
+  const enableAutoRatioFilter = ruleOptionsEnable.自动选择倍率过滤 !== false;
+  let autoTestProxies = proxyNames;
+  if (enableAutoRatioFilter) {
+    autoTestProxies = proxyNames.filter((name) => {
+      const ratio = extractRatio(name);
+      if (ratio === null) return true; // 无倍率标识，保留
+      return parseFloat(ratio) <= AUTO_SELECT_MAX_RATIO;
+    });
+    // 保底：过滤后为空则回退到全部节点，避免配置校验失败
+    if (autoTestProxies.length === 0) autoTestProxies = proxyNames;
+  }
+  // ========== 自动选择倍率过滤结束 ==========
+
   const groups = [];
 
+  // 1) 主策略组
   const selectProxies = [];
   if (enableAuto) selectProxies.push('自动选择');
   if (enableFallback) selectProxies.push('故障转移');
+  if (ratioGroups.length > 0) selectProxies.push(RATIO_GROUP_NAME);
   selectProxies.push(...usableNames);
 
-  // 1) 主策略组
   groups.push({
     name: mainGroup,
     type: 'select',
@@ -126,41 +218,21 @@ function main(config) {
     icon: 'https://ronancat.com/icons/clash/v2/fallback.png',
   });
 
-  // 2) 自动选择
+  // 2) 自动选择（带倍率过滤）
   if (enableAuto) {
     groups.push({
       name: '自动选择',
       type: 'url-test',
-      proxies: proxyNames,
+      proxies: autoTestProxies,
       url: 'http://www.gstatic.com/generate_204',
       interval: 86400,
       icon: 'https://ronancat.com/icons/clash/v2/auto.png',
     });
   }
 
-  // 3) 故障转移
-  if (enableFallback) {
-    groups.push({
-      name: '故障转移',
-      type: 'fallback',
-      proxies: proxyNames,
-      url: 'http://www.gstatic.com/generate_204',
-      interval: 7200,
-    });
-  }
-
-  // 4) 广告拦截，位置在故障转移之后，默认选中 REJECT
-  if (enableAdblock) {
-    groups.push({
-      name: ADBLOCK_GROUP_NAME,
-      type: 'select',
-      proxies: ['REJECT', 'DIRECT', mainGroup],
-    });
-  }
-
-  // 5) 漏网之鱼，位置最后
-  //    可选：主组名、自动选择（若启用）、故障转移（若启用）、DIRECT、REJECT
+  // 3) 漏网之鱼
   const finalProxies = [mainGroup];
+  if (ratioGroups.length > 0) finalProxies.push(RATIO_GROUP_NAME);
   if (enableAuto) finalProxies.push('自动选择');
   if (enableFallback) finalProxies.push('故障转移');
   finalProxies.push('DIRECT', 'REJECT');
@@ -170,6 +242,31 @@ function main(config) {
     type: 'select',
     proxies: finalProxies,
   });
+
+  // 4) 广告拦截
+  if (enableAdblock) {
+    groups.push({
+      name: ADBLOCK_GROUP_NAME,
+      type: 'select',
+      proxies: ['REJECT', 'DIRECT', mainGroup],
+    });
+  }
+
+  // 5) 节点倍率组（子组 + 总览组）
+  if (ratioGroups.length > 0) {
+    groups.push(...ratioGroups);
+  }
+
+  // 6) 故障转移（若开启，放在最后，避免占用用户指定的前 5 个位置）
+  if (enableFallback) {
+    groups.push({
+      name: '故障转移',
+      type: 'fallback',
+      proxies: proxyNames,
+      url: 'http://www.gstatic.com/generate_204',
+      interval: 7200,
+    });
+  }
 
   config['proxy-groups'] = groups;
 
