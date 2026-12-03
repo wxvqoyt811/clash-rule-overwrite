@@ -304,18 +304,43 @@ function main(config) {
   config['tcp-concurrent'] = true; // 多 IP 域名并发连接，择优
   config.ipv6 = true;
 
-  // DNS 使用海外 Cloudflare（fake-ip 模式，避免 DNS 污染）
+  // DNS 使用海外 Cloudflare 双栈（IPv4 + IPv6，fake-ip 模式，避免 DNS 污染）
+  // 说明：v4 用 1.1.1.1 / 1.0.0.1，v6 用 2606:4700:4700::1111 / ::1001，全部为 Cloudflare 自家地址
   config.dns = {
     enable: true,
-    ipv6: true,
-    'default-nameserver': ['1.1.1.1', '1.0.0.1'], // 仅用于解析 DNS 服务器域名本身
+    ipv6: true, // 允许 AAAA 解析，同时把 IPv6 上游纳入候选
+    // 仅用于解析「DNS 服务器域名本身」，必须是纯 IP，因此这里放 v4 + v6 双栈
+    'default-nameserver': [
+      '1.1.1.1',
+      '1.0.0.1',
+      '2606:4700:4700::1111',
+      '2606:4700:4700::1001',
+    ],
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/16',
+    // 'fake-ip-range6': 'fdfe:dcba:9876::1/126', // 需要显式固定 IPv6 fake-ip 段时再打开（默认即此值）
     'use-hosts': true,
     'respect-rules': true, // DNS 查询本身也走分流规则
-    'proxy-server-nameserver': ['1.1.1.1', '1.0.0.1'], // 解析节点域名用，避免鸡生蛋问题
-    nameserver: ['https://cloudflare-dns.com/dns-query', 'https://1.1.1.1/dns-query'],
-    fallback: ['1.1.1.1', '1.0.0.1'],
+    // 解析节点域名用，避免鸡生蛋问题；纯 IP，v4 + v6 各两条
+    'proxy-server-nameserver': [
+      '1.1.1.1',
+      '1.0.0.1',
+      '2606:4700:4700::1111',
+      '2606:4700:4700::1001',
+    ],
+    // 主解析器：DoH，域名形式走双栈，另有 v4 / v6 直连 IP 形式各一条
+    nameserver: [
+      'https://cloudflare-dns.com/dns-query', // DoH（域名，A/AAAA 自动双栈）
+      'https://1.1.1.1/dns-query', // DoH over IPv4
+      'https://[2606:4700:4700::1111]/dns-query', // DoH over IPv6（主）
+      'https://[2606:4700:4700::1001]/dns-query', // DoH over IPv6（备）
+    ],
+    fallback: [
+      '1.1.1.1',
+      '1.0.0.1',
+      '2606:4700:4700::1111',
+      '2606:4700:4700::1001',
+    ],
     'fallback-filter': {
       geoip: true,
       'geoip-code': 'CN',
