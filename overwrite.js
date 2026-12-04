@@ -8,9 +8,6 @@
  *       改一处即可让所有自动测速组同步生效。
  *       倍率子组为 url-test，会在该倍率内的节点中自动测速择优（总览组仍是手选入口）。
  *
- * DNS：国内域名走国内加密 DNS、国外域名走国外加密 DNS，且 DNS 请求本身也走分流规则
- *      —— 既能拿到真实的国内 IP（GEOIP,CN 才能命中），又不会把解析结果泄露给本地运营商。
- *
  * 规则来源：全部来自「六扇门订阅」YAML 的 rule-providers，按分类集中管理：
  *   广告拦截[]  -> 广告拦截组（默认 REJECT，可手切 DIRECT）
  *   直连[]      -> DIRECT
@@ -69,7 +66,7 @@ const TEST_INTERVAL = 7200;
 // 测速地址：自动选择 / 故障转移 / 各倍率子组 共用这一条
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 
-// 单次测速超时（毫秒）：2000=2s / 3000=3s / 5000=5s（内核默认值）/ 10000=10s
+// 单次测速超时（毫秒）：2000=2s / 3000=3s / 5000=5s（mihomo 默认值）/ 10000=10s
 // 超时的节点按「不可用」处理，避免一个慢节点把整轮测速拖很久
 const TEST_TIMEOUT = 3000;
 
@@ -207,7 +204,7 @@ function main(config) {
       ratioGroupNames.push(groupName);
       ratioGroups.push({
         name: groupName,
-        type: 'url-test', // 自动测速，自动选该倍率内最快的节点
+        type: 'url-test', // 原为 select，改为与「自动选择」一致的定时测速
         proxies: ratioMap.get(ratio),
         url: TEST_URL,
         interval: TEST_INTERVAL,
@@ -328,85 +325,70 @@ function main(config) {
   config['tcp-concurrent'] = true; // 多 IP 域名并发连接，择优
   config.ipv6 = true;
 
-  // ==================== DNS ====================
-  // 思路：国内域名用国内加密 DNS（拿到真实国内 IP，GEOIP,CN 才能命中，
-  //       否则会全部解析到境外 CDN 节点，导致国内网站也走代理）
-  //       国外域名用国外加密 DNS，且因为 respect-rules 打开，
-  //       这些查询本身经代理发出，运营商看不到你解析了什么 → 不泄露
+  // DNS 参考 mihomoScript.js 思路：
+  // - fake-ip + arc 缓存 + 系统 hosts
+  // - 国内 DNS 负责直连/节点解析，国外 DoH 通过主策略组解析
+  // - 使用 direct-nameserver 与 nameserver-policy 做国内外分流
+  // - 引用本项目已有的 rule-provider，避免依赖不存在的规则集
   config.dns = {
     enable: true,
-    ipv6: true, // 网络本身没有 IPv6 时可改为 false，少等一轮 AAAA 查询
+    ipv6: true,
     'use-hosts': true,
-
-    // DNS 请求本身也走分流规则：国内 DNS 走直连、国外 DNS 走代理
-    'respect-rules': true,
-
+    'cache-algorithm': 'arc',
+    'use-system-hosts': true,
     'enhanced-mode': 'fake-ip',
-    'fake-ip-range': '198.18.0.1/16',
-
-    // 这些域名不发假 IP，必须拿真实地址（本地服务 / 对时 / 游戏机联网检测等）
+    'fake-ip-range': '198.18.0.1/15',
+    'fake-ip-range6': '2001:2::1/48',
     'fake-ip-filter': [
-      '*.lan',
-      '*.local',
-      '*.localdomain',
-      '*.home.arpa',
-      'localhost.ptlogin2.qq.com',
-      'localhost.taobao.com',
-      '+.msftconnecttest.com',
-      '+.msftncsi.com',
+      'rule-set:localareanetwork_2',
+      'rule-set:direct_36',
+      'rule-set:chinamedia_31',
+      'rule-set:bilibili_30',
+      'rule-set:googlefcm_6',
+      '+.local',
+      '+.lan',
+      '+.arpa',
+      'localhost',
       'time.*.com',
-      'time.*.apple.com',
       'ntp.*.com',
-      '+.pool.ntp.org',
-      'stun.*.*',
-      'stun.*.*.*',
-      '+.srv.nintendo.net',
-      '+.stun.playstation.net',
-      'xbox.*.microsoft.com',
-      '+.xboxlive.com',
       '+.market.xiaomi.com',
-      // 打开下面这行，国内域名也会直接拿真实国内 IP（更稳，兼容性最好；代价是国内站解析略慢）
-      // 'geosite:cn',
     ],
-
-    // 只用于解析「DNS 服务器自己的域名」，必须是纯 IP；国内优先，保证没连上代理时也能解析
-    'default-nameserver': ['223.5.5.5', '119.29.29.29', '1.1.1.1', '8.8.8.8'],
-
-    // 解析机场节点域名用，必须在不走代理的情况下也能用 → 国内 DNS
+    'default-nameserver': [
+      '114.114.114.114#DIRECT',
+      'tls://223.5.5.5#DIRECT',
+      'https://1.12.12.12/dns-query#DIRECT',
+    ],
     'proxy-server-nameserver': [
-      'https://dns.alidns.com/dns-query',
-      'https://doh.pub/dns-query',
-      '223.5.5.5',
-      '119.29.29.29',
+      '114.114.114.114#DIRECT',
+      'tls://223.5.5.5#DIRECT',
+      'https://doh.pub/dns-query#DIRECT',
     ],
-
-    // 默认解析器：国内 DoH（绝大多数请求还会被下面的 nameserver-policy 再细分）
     nameserver: [
-      'https://dns.alidns.com/dns-query',
-      'https://doh.pub/dns-query',
+      `1.1.1.1#${mainGroup}`,
+      `https://dns.google/dns-query#${mainGroup}`,
     ],
-
-    // 核心：按域名分派解析器
     'nameserver-policy': {
-      // 国内域名 / 内网域名 → 国内 DNS（拿就近的国内 CDN IP）
-      'geosite:cn': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
-      'geosite:private': ['223.5.5.5', '119.29.29.29'],
-
-      // 国外域名 → 国外 DNS（请求会经代理发出，不会明文上公网）
-      'geosite:geolocation-!cn': [
-        'https://1.1.1.1/dns-query',
-        'https://dns.google/dns-query',
+      '*': 'system',
+      'rule-set:localareanetwork_2': 'system',
+      'rule-set:direct_36': [
+        '223.5.5.5#DIRECT',
+        '119.29.29.29#DIRECT',
       ],
-      'geosite:gfw': ['https://1.1.1.1/dns-query', 'https://dns.google/dns-query'],
-
-      // 个别国内大站万一还是被判到国外，就在这里点名让它们走国内 DNS
-      '+.bilibili.com': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
-      '+.bilivideo.com': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
-      '+.qq.com': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
-      '+.taobao.com': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      'rule-set:chinamedia_31': [
+        '223.5.5.5#DIRECT',
+        '119.29.29.29#DIRECT',
+      ],
+      'rule-set:bilibili_30': [
+        '223.5.5.5#DIRECT',
+        '119.29.29.29#DIRECT',
+      ],
     },
+    'direct-nameserver': [
+      '223.5.5.5#DIRECT',
+      '119.29.29.29#DIRECT',
+    ],
+    'direct-nameserver-follow-policy': true,
   };
-  // ================== DNS 结束 ==================
 
   return config;
 }
