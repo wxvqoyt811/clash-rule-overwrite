@@ -4,6 +4,10 @@
  * 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截
  *         -> 故障转移(可选) -> 倍率子组(最末尾)
  *
+ * 测速：自动选择 / 故障转移 / 各倍率子组 统一使用顶部 TEST_URL + TEST_INTERVAL + TEST_TIMEOUT，
+ *       改一处即可让所有自动测速组同步生效。
+ *       倍率子组为 url-test，会在该倍率内的节点中自动测速择优（总览组仍是手选入口）。
+ *
  * 规则来源：全部来自「六扇门订阅」YAML 的 rule-providers，按分类集中管理：
  *   广告拦截[]  -> 广告拦截组（默认 REJECT，可手切 DIRECT）
  *   直连[]      -> DIRECT
@@ -54,6 +58,17 @@ const RATIO_GROUP_NAME = '节点倍率';
 
 // 自动选择的倍率上限（默认 2，可改为 4 / 5 / 6 等）
 const AUTO_SELECT_MAX_RATIO = 2;
+
+// ===== 统一测速配置（只改这里，所有自动测速的组一起生效）=====
+// 测速间隔（秒）：3600=1h / 7200=2h / 21600=6h / 86400=24h
+const TEST_INTERVAL = 7200;
+
+// 测速地址：自动选择 / 故障转移 / 各倍率子组 共用这一条
+const TEST_URL = 'http://www.gstatic.com/generate_204';
+
+// 单次测速超时（毫秒）：2000=2s / 3000=3s / 5000=5s（mihomo 默认值）/ 10000=10s
+// 超时的节点按「不可用」处理，避免一个慢节点把整轮测速拖很久
+const TEST_TIMEOUT = 3000;
 
 const ruleOptionsEnable = {
   自动选择: true,
@@ -183,18 +198,22 @@ function main(config) {
       (a, b) => parseFloat(a) - parseFloat(b)
     );
 
-    // 每个倍率一个 select 子组
+    // 每个倍率一个子组：url-test 自动测速，自动选该倍率内延迟最低的节点
     sortedRatios.forEach((ratio) => {
       const groupName = `倍率 x${ratio}`;
       ratioGroupNames.push(groupName);
       ratioGroups.push({
         name: groupName,
-        type: 'select',
+        type: 'url-test', // 原为 select，改为与「自动选择」一致的定时测速
         proxies: ratioMap.get(ratio),
+        url: TEST_URL,
+        interval: TEST_INTERVAL,
+        timeout: TEST_TIMEOUT,
+        tolerance: 50, // 延迟相差 50ms 内不来回切换，避免频繁跳节点
       });
     });
 
-    // 总览组：聚合各倍率子组，方便主策略组一键切换
+    // 总览组：聚合各倍率子组，方便主策略组一键切换（仍是手选入口）
     ratioGroups.push({
       name: RATIO_GROUP_NAME,
       type: 'select',
@@ -244,8 +263,9 @@ function main(config) {
       name: '自动选择',
       type: 'url-test',
       proxies: autoTestProxies,
-      url: 'http://www.gstatic.com/generate_204',
-      interval: 86400,
+      url: TEST_URL,
+      interval: TEST_INTERVAL,
+      timeout: TEST_TIMEOUT,
       icon: 'https://ronancat.com/icons/clash/v2/auto.png',
     });
   }
@@ -285,8 +305,9 @@ function main(config) {
       name: '故障转移',
       type: 'fallback',
       proxies: proxyNames,
-      url: 'http://www.gstatic.com/generate_204',
-      interval: 7200,
+      url: TEST_URL,
+      interval: TEST_INTERVAL,
+      timeout: TEST_TIMEOUT,
     });
   }
 
