@@ -68,7 +68,7 @@ const TEST_URL = 'http://www.gstatic.com/generate_204';
 
 // 单次测速超时（毫秒）：2000=2s / 3000=3s / 5000=5s（mihomo 默认值）/ 10000=10s
 // 超时的节点按「不可用」处理，避免一个慢节点把整轮测速拖很久
-const TEST_TIMEOUT = 3000;
+const TEST_TIMEOUT = 2000;
 
 const ruleOptionsEnable = {
   自动选择: true,
@@ -409,14 +409,6 @@ const RULE_PROVIDER_GROUPS = {
   // 一、广告拦截：REJECT 优先（目标组「广告拦截」）
   // ==========================================================
   [ADBLOCK_CATEGORY]: [
-    // 网页/APP 通用广告域名拦截库（REIJI007 维护）
-    // 类型：classical + mrs 二进制；更新最频繁（1200s），体积小、加载快
-    {
-      name: 'adblock_mrs',
-      url: 'https://cdn.jsdelivr.net/gh/REIJI007/AdBlock_Rule_For_Clash@main/adblock_reject.mrs',
-      format: 'mrs',
-      interval: 1200,
-    },
     // ACL4SSR1 网页广告：横幅、弹窗、统计脚本域名（doubleclick、adsrvmedia 等）
     // 类型：classical + text 文本
     {
