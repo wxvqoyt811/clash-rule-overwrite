@@ -1,8 +1,10 @@
 /**
- * 代理分流覆写脚本（动态主组名 + 订阅规则集分类 + 广告拦截 + 漏网之鱼 + 倍率分组 + 无标识默认一倍组）
+ * 代理分流覆写脚本（静态主组名 + 订阅规则集分类 + 广告拦截 + 漏网之鱼 + 倍率分组 + 无标识默认一倍组）
  *
  * 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截
  *         -> 故障转移(可选) -> 倍率子组(最末尾，含无标识默认一倍组，按倍率从低到高排序)
+ *
+ * 主策略组名：固定为「🚀 节点选择」，不再从订阅动态推断/替换。
  *
  * 倍率排序：无标识默认一倍组视作 1.0 倍率，与「倍率 x0.x / x1 / x2 ...」统一按数值从低到高排序，
  *           不再固定落在末尾。
@@ -45,11 +47,8 @@
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
 
-// 原始主组名关键字（Unicode 转义，避免源码中出现明文标记）
-const ORIGIN_GROUP_KEYWORD = '\u826f\u5fc3\u4e91';
-
-// 替换后的通用主组名
-const FALLBACK_GROUP_NAME = '代理';
+// ===== 静态主策略组名称（固定，不再动态推断） =====
+const MAIN_GROUP_NAME = '🚀 节点选择';
 
 // 广告拦截组名
 const ADBLOCK_GROUP_NAME = '广告拦截';
@@ -84,6 +83,7 @@ const ruleOptionsEnable = {
   广告拦截: true, // true=启用广告拦截组与广告规则；false=全部不生成
   节点倍率: true, // true=启用倍率分组
   自动选择倍率过滤: true, // true=超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择
+  [MAIN_GROUP_NAME]: true, // 主策略组开关（固定名）
 };
 
 // 订阅里的「剩余流量 / 套餐到期」等信息节点，匹配到即视为信息节点
@@ -117,45 +117,11 @@ function extractRatio(name) {
   return null;
 }
 
-/**
- * 动态获取主策略组名称
- * 优先取原配置中第一个 select 组名；若名称含原始标记则替换为通用名；取不到回退通用名。
- */
-function getMainGroupName(config) {
-  const normalizeName = (name) => {
-    if (typeof name !== 'string') return '';
-    let trimmed = name.trim();
-    if (!trimmed) return '';
-    if (trimmed.includes(ORIGIN_GROUP_KEYWORD)) {
-      trimmed = trimmed
-        .replace(new RegExp(ORIGIN_GROUP_KEYWORD, 'g'), FALLBACK_GROUP_NAME)
-        .trim();
-    }
-    return trimmed || FALLBACK_GROUP_NAME;
-  };
-
-  const groups = config['proxy-groups'];
-  if (Array.isArray(groups)) {
-    const selectGroup = groups.find(
-      (g) => g && g.type === 'select' && typeof g.name === 'string' && g.name.trim()
-    );
-    if (selectGroup) return normalizeName(selectGroup.name);
-  }
-
-  if (typeof config.name === 'string' && config.name.trim()) {
-    return normalizeName(config.name);
-  }
-
-  return FALLBACK_GROUP_NAME;
-}
-
 function main(config) {
   if (!config || typeof config !== 'object') return config;
 
-  const mainGroup = getMainGroupName(config);
-
-  // 动态加入主策略组开关（客户端里显示为一个可选策略条目）
-  ruleOptionsEnable[mainGroup] = true;
+  // 静态主策略组名（不再从订阅推断）
+  const mainGroup = MAIN_GROUP_NAME;
 
   // 非策略组开关需要从 Bettbox 的策略组开关列表中排除
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
@@ -450,7 +416,7 @@ function main(config) {
 // 调整走向只需在三个数组之间移动整行：
 //   广告拦截[] -> 广告拦截组
 //   直连[]     -> DIRECT
-//   代理[]     -> 主策略组（走节点）
+//   代理[]     -> 主策略组（即「🚀 节点选择」）
 // 未写 path 的会自动推导为 ./ruleset/<name>.<ext>（text->list / mrs->mrs / 其他->yaml）
 
 const ADBLOCK_CATEGORY = '广告拦截';
@@ -582,7 +548,7 @@ const RULE_PROVIDER_GROUPS = {
   ],
 
   // ==========================================================
-  // 三、代理：走节点（目标 = 主策略组，即「代理」/ 原主组名）
+  // 三、代理：走节点（目标 = 主策略组，即「🚀 节点选择」）
   // ==========================================================
   [PROXY_CATEGORY]: [
     // Google Play 商店：下载/校验域名（services.googleapis.cn、xn--ngstr-lra8j.com 等）
@@ -762,7 +728,7 @@ const RULE_PROVIDER_GROUPS = {
 // ==================== 固定规则（不依赖订阅，永远生效） ====================
 
 // 放在最前：本地/内网直连 + Google Play 优先走代理
-// 注意：__MAIN_GROUP__ 会在 buildProxyRules 中替换成动态主策略组名
+// 注意：__MAIN_GROUP__ 会在 buildProxyRules 中替换成静态主策略组名
 const FIXED_RULES_HEAD = [
   // ---- 本地 / 内网：固定直连 ----
   'DOMAIN-SUFFIX,local,DIRECT', // mDNS / 局域网域名
@@ -819,7 +785,7 @@ function buildRuleProviders(enableAdblock) {
  *       -> GEOIP,CN 直连 -> MATCH 漏网之鱼
  */
 function buildProxyRules(mainGroup, enableAdblock) {
-  // 固定规则里的 __MAIN_GROUP__ 统一替换为动态主组名
+  // 固定规则里的 __MAIN_GROUP__ 统一替换为静态主组名
   const rules = FIXED_RULES_HEAD.map((line) =>
     line.replace(/__MAIN_GROUP__/g, mainGroup)
   );
