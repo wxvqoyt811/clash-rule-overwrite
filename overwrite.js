@@ -6,6 +6,10 @@
  *
  * 主策略组名：固定为「🚀 节点选择」，不再从订阅动态推断/替换。
  *
+ * 出站选项约束：仅「🚀 节点选择」「漏网之鱼」「广告拦截」三个组允许出现 DIRECT / REJECT；
+ *               其余组（自动选择、节点倍率总览、故障转移、各倍率子组、无标识 x1）只含节点或子组名，
+ *               不再混入 DIRECT / REJECT。
+ *
  * 倍率排序：无标识默认一倍组视作 1.0 倍率，与「倍率 x0.x / x1 / x2 ...」统一按数值从低到高排序，
  *           不再固定落在末尾。
  *
@@ -216,12 +220,13 @@ function main(config) {
   const ratioSubGroups = ratioEntries.map((e) => e.group);
 
   // 总览组：仅在有真实倍率节点时创建（全部无标识时直接挂到主组，不再多一层嵌套）
+  // 注意：本组只聚合各倍率子组名，不含 DIRECT / REJECT（仅主组/漏网之鱼/广告拦截允许出现）
   const ratioOverviewGroup =
     ratioMap.size > 0
       ? {
           name: RATIO_GROUP_NAME,
           type: 'select',
-          proxies: [...ratioSubGroups.map((g) => g.name), 'DIRECT'],
+          proxies: ratioSubGroups.map((g) => g.name),
         }
       : null;
 
@@ -257,7 +262,8 @@ function main(config) {
 
   const groups = [];
 
-  // 1) 主策略组：自动选择 / 故障转移 / 倍率总览 / 全部节点
+  // 1) 主策略组「🚀 节点选择」：自动选择 / 故障转移 / 倍率总览 / 全部节点
+  //    本组允许出现 DIRECT（无节点时兜底 usableNames = ['DIRECT']）
   const selectProxies = [];
   if (enableAuto) selectProxies.push('自动选择');
   if (enableFallback) selectProxies.push('故障转移');
@@ -276,7 +282,7 @@ function main(config) {
     icon: 'https://ronancat.com/icons/clash/v2/fallback.png',
   });
 
-  // 2) 自动选择（url-test，带倍率过滤）
+  // 2) 自动选择（url-test，带倍率过滤）—— 只含节点，不含 DIRECT / REJECT
   if (enableAuto) {
     groups.push({
       name: '自动选择',
@@ -289,10 +295,10 @@ function main(config) {
     });
   }
 
-  // 3) 节点倍率总览组（放在自动选择下面、漏网之鱼上面）
+  // 3) 节点倍率总览组（放在自动选择下面、漏网之鱼上面）—— 只含倍率子组名
   if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
 
-  // 4) 漏网之鱼（未命中任何规则时的兜底出口）
+  // 4) 漏网之鱼（未命中任何规则时的兜底出口）—— 允许 DIRECT / REJECT
   const finalProxies = [mainGroup];
   if (ratioOverviewGroup) {
     finalProxies.push(RATIO_GROUP_NAME);
@@ -309,7 +315,7 @@ function main(config) {
     proxies: finalProxies,
   });
 
-  // 5) 广告拦截（REJECT 优先，可手切 DIRECT 放行）
+  // 5) 广告拦截（REJECT 优先，可手切 DIRECT 放行）—— 允许 REJECT / DIRECT
   if (enableAdblock) {
     groups.push({
       name: ADBLOCK_GROUP_NAME,
@@ -318,7 +324,7 @@ function main(config) {
     });
   }
 
-  // 6) 故障转移（fallback，按顺序取第一个可用节点）
+  // 6) 故障转移（fallback，按顺序取第一个可用节点）—— 只含节点，不含 DIRECT / REJECT
   if (enableFallback) {
     groups.push({
       name: '故障转移',
@@ -331,6 +337,7 @@ function main(config) {
   }
 
   // 7) 倍率子组（含无标识默认一倍组，按倍率从低到高排序）放整组列表最末尾，不占用前 5 个固定位置
+  //    这些组只含节点，不含 DIRECT / REJECT
   if (ratioOutputGroups.length > 0) groups.push(...ratioOutputGroups);
 
   config['proxy-groups'] = groups;
