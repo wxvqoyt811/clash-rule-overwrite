@@ -1,13 +1,14 @@
 /**
  * 代理分流覆写脚本（静态主组名 + 订阅规则集分类 + 广告拦截 + 漏网之鱼 + 倍率分组 + 无标识默认一倍组）
  *
- * 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截
- *         -> 故障转移(可选) -> 倍率子组(最末尾，含无标识默认一倍组，按倍率从低到高排序)
+ * 组顺序：主策略组 -> 自动选择 -> 漏网之鱼 -> 广告拦截
+ *         -> 节点倍率(总览组，强制启用、不可关闭) -> 故障转移(可选)
+ *         -> 倍率子组(最末尾，含无标识默认一倍组，按倍率从低到高排序)
  *
  * 主策略组名：固定为「🚀 节点选择」，不再从订阅动态推断/替换。
  *
- * 出站选项约束：仅「🚀 节点选择」「漏网之鱼」「广告拦截」三个组允许出现 DIRECT / REJECT；
- *               其余组（自动选择、节点倍率总览、故障转移、各倍率子组、无标识 x1）只含节点或子组名，
+ * 出站选项约束：仅「🚀 节点选择」「🐟 漏网之鱼」「🚫 广告拦截」三个组允许出现 DIRECT / REJECT；
+ *               其余组（⚡ 自动选择、📊 节点倍率、🛟 故障转移、各倍率子组、无标识 x1）只含节点或子组名，
  *               不再混入 DIRECT / REJECT。
  *
  * 倍率排序：无标识默认一倍组视作 1.0 倍率，与「倍率 x0.x / x1 / x2 ...」统一按数值从低到高排序，
@@ -19,10 +20,10 @@
  *       （总览组仍是手选入口）。
  *
  * 规则来源：全部来自「六扇门订阅」YAML 的 rule-providers，按分类集中管理：
- *   广告拦截[]  -> 广告拦截组（默认 REJECT，可手切 DIRECT）
+ *   广告拦截[]  -> 🚫 广告拦截组（默认 REJECT，可手切 DIRECT）
  *   直连[]      -> DIRECT
  *   代理[]      -> 主策略组（走节点）
- * 末尾 GEOIP,CN,DIRECT 兜底，MATCH -> 漏网之鱼
+ * 末尾 GEOIP,CN,DIRECT 兜底，MATCH -> 🐟 漏网之鱼
  *
  * 规则集仓库：
  *   ACL4SSR 系（直连/媒体/平台/AI 等）  : wxvqoyt811/ACL4SSR1（master 分支）
@@ -55,16 +56,22 @@ const Compatible_With_Bettbox = { ruleOptionsEnable: true };
 const MAIN_GROUP_NAME = '🚀 节点选择';
 
 // 广告拦截组名
-const ADBLOCK_GROUP_NAME = '广告拦截';
+const ADBLOCK_GROUP_NAME = '🚫 广告拦截';
 
 // 漏网之鱼组名
-const FINAL_GROUP_NAME = '漏网之鱼';
+const FINAL_GROUP_NAME = '🐟 漏网之鱼';
 
-// 倍率总览组名称
-const RATIO_GROUP_NAME = '节点倍率';
+// 倍率总览组名称（强制启用，不可关闭）
+const RATIO_GROUP_NAME = '📊 节点倍率';
 
-// 无标识默认一倍组名称（不含倍率标识 x/X/×/*/倍 的节点归入此组，按 1.0 倍率参与排序）
+// 无标识默认一倍组名称（动态倍率组，不添加 emoji）
 const NO_RATIO_GROUP_NAME = '无标识 x1';
+
+// 自动选择组名
+const AUTO_GROUP_NAME = '⚡ 自动选择';
+
+// 故障转移组名
+const FALLBACK_GROUP_NAME = '🛟 故障转移';
 
 // 自动选择的倍率上限（默认 2，可改为 4 / 5 / 6 等）
 const AUTO_SELECT_MAX_RATIO = 2;
@@ -81,11 +88,11 @@ const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
 
 const ruleOptionsEnable = {
-  自动选择: true,
-  故障转移: false,
+  [AUTO_GROUP_NAME]: true,
+  [FALLBACK_GROUP_NAME]: false,
   过滤信息节点: false, // true=移除订阅信息节点；false=保留
   广告拦截: true, // true=启用广告拦截组与广告规则；false=全部不生成
-  节点倍率: true, // true=启用倍率分组
+  节点倍率: true, // 强制启用；客户端策略组开关中已排除，不可关闭
   自动选择倍率过滤: true, // true=超过 AUTO_SELECT_MAX_RATIO 的节点不进自动选择
   [MAIN_GROUP_NAME]: true, // 主策略组开关（固定名）
 };
@@ -128,6 +135,7 @@ function main(config) {
   const mainGroup = MAIN_GROUP_NAME;
 
   // 非策略组开关需要从 Bettbox 的策略组开关列表中排除
+  // 「节点倍率」已在此排除，客户端无法关闭该组
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
     (key) =>
       key !== '过滤信息节点' &&
@@ -154,8 +162,8 @@ function main(config) {
   const proxyNames = proxies.map((proxy) => proxy.name);
   const usableNames = proxyNames.length > 0 ? proxyNames : ['DIRECT'];
 
-  // ========== 按倍率解析节点 ==========
-  const enableRatio = ruleOptionsEnable.节点倍率 !== false && proxyNames.length > 0;
+  // ========== 按倍率解析节点（节点倍率组强制启用，不可关闭） ==========
+  const enableRatio = proxyNames.length > 0; // 强制启用，忽略 ruleOptionsEnable.节点倍率
   const ratioMap = new Map(); // 倍率字符串（如 "0.1"）-> 节点名数组
   const noRatioNames = []; // 无倍率标识（不含 x/X/×/*/倍 等）的节点
   if (enableRatio) {
@@ -187,7 +195,7 @@ function main(config) {
   // 把每个倍率子组（含无标识默认一倍组，视作 1.0）收集成一个带数值的条目数组，
   // 统一按倍率从低到高排序，避免「无标识 x1」永远落到最末尾。
   const ratioEntries = [];
-  if (ratioMap.size > 0) {
+  if (enableRatio && ratioMap.size > 0) {
     const sortedRatios = Array.from(ratioMap.keys()).sort(
       (a, b) => parseFloat(a) - parseFloat(b)
     );
@@ -206,23 +214,23 @@ function main(config) {
         },
       });
     });
-
-    // 无标识默认一倍组按 1.0 倍率参与统一排序
-    if (noRatioGroup) {
-      ratioEntries.push({ ratio: 1.0, group: noRatioGroup });
-    }
-
-    // 数值升序排序；倍率相同时 Array.sort 为稳定排序，倍率 x1 组会排在无标识 x1 组前面
-    ratioEntries.sort((a, b) => a.ratio - b.ratio);
   }
+
+  // 无标识默认一倍组按 1.0 倍率参与统一排序
+  if (noRatioGroup) {
+    ratioEntries.push({ ratio: 1.0, group: noRatioGroup });
+  }
+
+  // 数值升序排序；倍率相同时 Array.sort 为稳定排序，倍率 x1 组会排在无标识 x1 组前面
+  ratioEntries.sort((a, b) => a.ratio - b.ratio);
 
   // 排序后的倍率子组（含无标识默认一倍组）
   const ratioSubGroups = ratioEntries.map((e) => e.group);
 
-  // 总览组：仅在有真实倍率节点时创建（全部无标识时直接挂到主组，不再多一层嵌套）
+  // 总览组：强制启用。只要存在倍率子组（含无标识 x1）就创建「📊 节点倍率」组。
   // 注意：本组只聚合各倍率子组名，不含 DIRECT / REJECT（仅主组/漏网之鱼/广告拦截允许出现）
   const ratioOverviewGroup =
-    ratioMap.size > 0
+    ratioSubGroups.length > 0
       ? {
           name: RATIO_GROUP_NAME,
           type: 'select',
@@ -231,18 +239,13 @@ function main(config) {
       : null;
 
   // 最终需要追加到 groups 最末尾的倍率相关组
-  // 有总览组：按排序输出全部倍率子组（已含无标识 x1）
-  // 无总览组但有无标识组：只输出无标识 x1 一组
-  const ratioOutputGroups = ratioOverviewGroup
-    ? ratioSubGroups
-    : noRatioGroup
-    ? [noRatioGroup]
-    : [];
+  const ratioOutputGroups = ratioOverviewGroup ? ratioSubGroups : [];
 
   // ========== 倍率解析结束 ==========
 
-  const enableAuto = ruleOptionsEnable.自动选择 !== false && proxyNames.length > 0;
-  const enableFallback = ruleOptionsEnable.故障转移 !== false && proxyNames.length > 0;
+  const enableAuto = ruleOptionsEnable[AUTO_GROUP_NAME] !== false && proxyNames.length > 0;
+  const enableFallback =
+    ruleOptionsEnable[FALLBACK_GROUP_NAME] !== false && proxyNames.length > 0;
   const enableAdblock = ruleOptionsEnable.广告拦截 !== false;
 
   // ========== 自动选择倍率过滤 ==========
@@ -265,8 +268,8 @@ function main(config) {
   // 1) 主策略组「🚀 节点选择」：自动选择 / 故障转移 / 倍率总览 / 全部节点
   //    本组允许出现 DIRECT（无节点时兜底 usableNames = ['DIRECT']）
   const selectProxies = [];
-  if (enableAuto) selectProxies.push('自动选择');
-  if (enableFallback) selectProxies.push('故障转移');
+  if (enableAuto) selectProxies.push(AUTO_GROUP_NAME);
+  if (enableFallback) selectProxies.push(FALLBACK_GROUP_NAME);
   if (ratioOverviewGroup) {
     selectProxies.push(RATIO_GROUP_NAME);
   } else if (noRatioGroup) {
@@ -279,34 +282,29 @@ function main(config) {
     name: mainGroup,
     type: 'select',
     proxies: selectProxies,
-    icon: 'https://ronancat.com/icons/clash/v2/fallback.png',
   });
 
   // 2) 自动选择（url-test，带倍率过滤）—— 只含节点，不含 DIRECT / REJECT
   if (enableAuto) {
     groups.push({
-      name: '自动选择',
+      name: AUTO_GROUP_NAME,
       type: 'url-test',
       proxies: autoTestProxies,
       url: TEST_URL,
       interval: TEST_INTERVAL,
       timeout: TEST_TIMEOUT,
-      icon: 'https://ronancat.com/icons/clash/v2/auto.png',
     });
   }
 
-  // 3) 节点倍率总览组（放在自动选择下面、漏网之鱼上面）—— 只含倍率子组名
-  if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
-
-  // 4) 漏网之鱼（未命中任何规则时的兜底出口）—— 允许 DIRECT / REJECT
+  // 3) 漏网之鱼（未命中任何规则时的兜底出口）—— 允许 DIRECT / REJECT
   const finalProxies = [mainGroup];
   if (ratioOverviewGroup) {
     finalProxies.push(RATIO_GROUP_NAME);
   } else if (noRatioGroup) {
     finalProxies.push(NO_RATIO_GROUP_NAME);
   }
-  if (enableAuto) finalProxies.push('自动选择');
-  if (enableFallback) finalProxies.push('故障转移');
+  if (enableAuto) finalProxies.push(AUTO_GROUP_NAME);
+  if (enableFallback) finalProxies.push(FALLBACK_GROUP_NAME);
   finalProxies.push('DIRECT', 'REJECT');
 
   groups.push({
@@ -315,7 +313,7 @@ function main(config) {
     proxies: finalProxies,
   });
 
-  // 5) 广告拦截（REJECT 优先，可手切 DIRECT 放行）—— 允许 REJECT / DIRECT
+  // 4) 广告拦截（REJECT 优先，可手切 DIRECT 放行）—— 允许 REJECT / DIRECT
   if (enableAdblock) {
     groups.push({
       name: ADBLOCK_GROUP_NAME,
@@ -324,10 +322,14 @@ function main(config) {
     });
   }
 
+  // 5) 节点倍率总览组：移动到「广告拦截」后面、「动态倍率子组」上面
+  //    强制启用，客户端策略组开关中已排除，不可关闭
+  if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
+
   // 6) 故障转移（fallback，按顺序取第一个可用节点）—— 只含节点，不含 DIRECT / REJECT
   if (enableFallback) {
     groups.push({
-      name: '故障转移',
+      name: FALLBACK_GROUP_NAME,
       type: 'fallback',
       proxies: proxyNames,
       url: TEST_URL,
@@ -336,8 +338,8 @@ function main(config) {
     });
   }
 
-  // 7) 倍率子组（含无标识默认一倍组，按倍率从低到高排序）放整组列表最末尾，不占用前 5 个固定位置
-  //    这些组只含节点，不含 DIRECT / REJECT
+  // 7) 倍率子组（含无标识默认一倍组，按倍率从低到高排序）放整组列表最末尾
+  //    这些组只含节点，不含 DIRECT / REJECT；动态倍率组不添加 emoji
   if (ratioOutputGroups.length > 0) groups.push(...ratioOutputGroups);
 
   config['proxy-groups'] = groups;
@@ -421,7 +423,7 @@ function main(config) {
 
 // ==================== 规则集分类（同分类的链接放在一起） ====================
 // 调整走向只需在三个数组之间移动整行：
-//   广告拦截[] -> 广告拦截组
+//   广告拦截[] -> 🚫 广告拦截组
 //   直连[]     -> DIRECT
 //   代理[]     -> 主策略组（即「🚀 节点选择」）
 // 未写 path 的会自动推导为 ./ruleset/<name>.<ext>（text->list / mrs->mrs / 其他->yaml）
@@ -432,7 +434,7 @@ const PROXY_CATEGORY = '代理';
 
 const RULE_PROVIDER_GROUPS = {
   // ==========================================================
-  // 一、广告拦截：REJECT 优先（目标组「广告拦截」）
+  // 一、广告拦截：REJECT 优先（目标组「🚫 广告拦截」）
   // ==========================================================
   [ADBLOCK_CATEGORY]: [
     // ACL4SSR1 网页广告：横幅、弹窗、统计脚本域名（doubleclick、adsrvmedia 等）
@@ -817,7 +819,7 @@ function buildProxyRules(mainGroup, enableAdblock) {
   // 4) 国内 IP 直连兜底：能减少不必要的代理流量
   rules.push('GEOIP,CN,DIRECT');
 
-  // 5) 未命中任何规则 -> 漏网之鱼组
+  // 5) 未命中任何规则 -> 🐟 漏网之鱼组
   rules.push(`MATCH,${FINAL_GROUP_NAME}`);
 
   return rules;
