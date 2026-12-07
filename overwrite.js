@@ -1,12 +1,16 @@
 /**
- * 代理分流覆写脚本（动态主组名 + 订阅规则集分类 + 广告拦截 + 漏网之鱼 + 倍率分组）
+ * 代理分流覆写脚本（动态主组名 + 订阅规则集分类 + 广告拦截 + 漏网之鱼 + 倍率分组 + 无标识默认一倍组）
  *
  * 组顺序：主策略组 -> 自动选择 -> 节点倍率(总览组) -> 漏网之鱼 -> 广告拦截
- *         -> 故障转移(可选) -> 倍率子组(最末尾)
+ *         -> 故障转移(可选) -> 倍率子组(最末尾，含无标识默认一倍组，按倍率从低到高排序)
  *
- * 测速：自动选择 / 故障转移 / 各倍率子组 统一使用顶部 TEST_URL + TEST_INTERVAL + TEST_TIMEOUT，
- *       改一处即可让所有自动测速组同步生效。
- *       倍率子组为 url-test，会在该倍率内的节点中自动测速择优（总览组仍是手选入口）。
+ * 倍率排序：无标识默认一倍组视作 1.0 倍率，与「倍率 x0.x / x1 / x2 ...」统一按数值从低到高排序，
+ *           不再固定落在末尾。
+ *
+ * 测速：自动选择 / 故障转移 / 各倍率子组 / 无标识默认一倍组 统一使用顶部
+ *       TEST_URL + TEST_INTERVAL + TEST_TIMEOUT，改一处即可让所有自动测速组同步生效。
+ *       倍率子组与无标识默认一倍组均为 url-test，会在该组内的节点中自动测速择优
+ *       （总览组仍是手选入口）。
  *
  * 规则来源：全部来自「六扇门订阅」YAML 的 rule-providers，按分类集中管理：
  *   广告拦截[]  -> 广告拦截组（默认 REJECT，可手切 DIRECT）
@@ -56,6 +60,9 @@ const FINAL_GROUP_NAME = '漏网之鱼';
 // 倍率总览组名称
 const RATIO_GROUP_NAME = '节点倍率';
 
+// 无标识默认一倍组名称（不含倍率标识 x/X/×/*/倍 的节点归入此组，按 1.0 倍率参与排序）
+const NO_RATIO_GROUP_NAME = '无标识 x1';
+
 // 自动选择的倍率上限（默认 2，可改为 4 / 5 / 6 等）
 const AUTO_SELECT_MAX_RATIO = 2;
 
@@ -63,7 +70,7 @@ const AUTO_SELECT_MAX_RATIO = 2;
 // 测速间隔（秒）：3600=1h / 7200=2h / 21600=6h / 86400=24h
 const TEST_INTERVAL = 7200;
 
-// 测速地址：自动选择 / 故障转移 / 各倍率子组 共用这一条
+// 测速地址：自动选择 / 故障转移 / 各倍率子组 / 无标识默认一倍组 共用这一条
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 
 // 单次测速超时（毫秒）：2000=2s / 3000=3s / 5000=5s（mihomo 默认值）/ 10000=10s
@@ -180,46 +187,87 @@ function main(config) {
   // ========== 按倍率解析节点 ==========
   const enableRatio = ruleOptionsEnable.节点倍率 !== false && proxyNames.length > 0;
   const ratioMap = new Map(); // 倍率字符串（如 "0.1"）-> 节点名数组
+  const noRatioNames = []; // 无倍率标识（不含 x/X/×/*/倍 等）的节点
   if (enableRatio) {
     proxies.forEach((proxy) => {
       const ratio = extractRatio(proxy.name);
       if (ratio !== null) {
         if (!ratioMap.has(ratio)) ratioMap.set(ratio, []);
         ratioMap.get(ratio).push(proxy.name);
+      } else {
+        noRatioNames.push(proxy.name);
       }
     });
   }
 
-  const ratioGroups = []; // 倍率子组 + 总览组
-  const ratioGroupNames = []; // 用于总览组引用
+  // 无标识默认一倍组：不含 x/X/×/*/倍 等倍率标识的节点，自动测速择优
+  const noRatioGroup =
+    enableRatio && noRatioNames.length > 0
+      ? {
+          name: NO_RATIO_GROUP_NAME,
+          type: 'url-test',
+          proxies: noRatioNames,
+          url: TEST_URL,
+          interval: TEST_INTERVAL,
+          timeout: TEST_TIMEOUT,
+          tolerance: 50, // 延迟相差 50ms 内不来回切换，避免频繁跳节点
+        }
+      : null;
+
+  // 把每个倍率子组（含无标识默认一倍组，视作 1.0）收集成一个带数值的条目数组，
+  // 统一按倍率从低到高排序，避免「无标识 x1」永远落到最末尾。
+  const ratioEntries = [];
   if (ratioMap.size > 0) {
-    // 按倍率数值从小到大排序
     const sortedRatios = Array.from(ratioMap.keys()).sort(
       (a, b) => parseFloat(a) - parseFloat(b)
     );
 
-    // 每个倍率一个子组：url-test 自动测速，自动选该倍率内延迟最低的节点
     sortedRatios.forEach((ratio) => {
-      const groupName = `倍率 x${ratio}`;
-      ratioGroupNames.push(groupName);
-      ratioGroups.push({
-        name: groupName,
-        type: 'url-test', // 原为 select，改为与「自动选择」一致的定时测速
-        proxies: ratioMap.get(ratio),
-        url: TEST_URL,
-        interval: TEST_INTERVAL,
-        timeout: TEST_TIMEOUT,
-        tolerance: 50, // 延迟相差 50ms 内不来回切换，避免频繁跳节点
+      ratioEntries.push({
+        ratio: parseFloat(ratio),
+        group: {
+          name: `倍率 x${ratio}`,
+          type: 'url-test', // 原为 select，改为与「自动选择」一致的定时测速
+          proxies: ratioMap.get(ratio),
+          url: TEST_URL,
+          interval: TEST_INTERVAL,
+          timeout: TEST_TIMEOUT,
+          tolerance: 50, // 延迟相差 50ms 内不来回切换，避免频繁跳节点
+        },
       });
     });
 
-    // 总览组：聚合各倍率子组，方便主策略组一键切换（仍是手选入口）
-    ratioGroups.push({
-      name: RATIO_GROUP_NAME,
-      type: 'select',
-      proxies: [...ratioGroupNames, 'DIRECT'],
-    });
+    // 无标识默认一倍组按 1.0 倍率参与统一排序
+    if (noRatioGroup) {
+      ratioEntries.push({ ratio: 1.0, group: noRatioGroup });
+    }
+
+    // 数值升序排序；倍率相同时 Array.sort 为稳定排序，倍率 x1 组会排在无标识 x1 组前面
+    ratioEntries.sort((a, b) => a.ratio - b.ratio);
   }
+
+  // 排序后的倍率子组（含无标识默认一倍组）
+  const ratioSubGroups = ratioEntries.map((e) => e.group);
+
+  // 总览组：仅在有真实倍率节点时创建（全部无标识时直接挂到主组，不再多一层嵌套）
+  const ratioOverviewGroup =
+    ratioMap.size > 0
+      ? {
+          name: RATIO_GROUP_NAME,
+          type: 'select',
+          proxies: [...ratioSubGroups.map((g) => g.name), 'DIRECT'],
+        }
+      : null;
+
+  // 最终需要追加到 groups 最末尾的倍率相关组
+  // 有总览组：按排序输出全部倍率子组（已含无标识 x1）
+  // 无总览组但有无标识组：只输出无标识 x1 一组
+  const ratioOutputGroups = ratioOverviewGroup
+    ? ratioSubGroups
+    : noRatioGroup
+    ? [noRatioGroup]
+    : [];
+
   // ========== 倍率解析结束 ==========
 
   const enableAuto = ruleOptionsEnable.自动选择 !== false && proxyNames.length > 0;
@@ -247,7 +295,12 @@ function main(config) {
   const selectProxies = [];
   if (enableAuto) selectProxies.push('自动选择');
   if (enableFallback) selectProxies.push('故障转移');
-  if (ratioGroups.length > 0) selectProxies.push(RATIO_GROUP_NAME);
+  if (ratioOverviewGroup) {
+    selectProxies.push(RATIO_GROUP_NAME);
+  } else if (noRatioGroup) {
+    // 无倍率体系时，直接把无标识默认一倍组挂到主组，保证入口可达
+    selectProxies.push(NO_RATIO_GROUP_NAME);
+  }
   selectProxies.push(...usableNames);
 
   groups.push({
@@ -270,16 +323,16 @@ function main(config) {
     });
   }
 
-  // 分离「节点倍率」总览组与各倍率子组
-  const ratioOverviewGroup = ratioGroups.find((g) => g.name === RATIO_GROUP_NAME) || null;
-  const ratioSubGroups = ratioGroups.filter((g) => g.name !== RATIO_GROUP_NAME);
-
   // 3) 节点倍率总览组（放在自动选择下面、漏网之鱼上面）
   if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
 
   // 4) 漏网之鱼（未命中任何规则时的兜底出口）
   const finalProxies = [mainGroup];
-  if (ratioGroups.length > 0) finalProxies.push(RATIO_GROUP_NAME);
+  if (ratioOverviewGroup) {
+    finalProxies.push(RATIO_GROUP_NAME);
+  } else if (noRatioGroup) {
+    finalProxies.push(NO_RATIO_GROUP_NAME);
+  }
   if (enableAuto) finalProxies.push('自动选择');
   if (enableFallback) finalProxies.push('故障转移');
   finalProxies.push('DIRECT', 'REJECT');
@@ -311,8 +364,8 @@ function main(config) {
     });
   }
 
-  // 7) 倍率子组放整组列表最末尾，不占用前 5 个固定位置
-  if (ratioSubGroups.length > 0) groups.push(...ratioSubGroups);
+  // 7) 倍率子组（含无标识默认一倍组，按倍率从低到高排序）放整组列表最末尾，不占用前 5 个固定位置
+  if (ratioOutputGroups.length > 0) groups.push(...ratioOutputGroups);
 
   config['proxy-groups'] = groups;
 
