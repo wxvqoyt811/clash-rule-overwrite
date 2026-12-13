@@ -9,11 +9,28 @@
  * 说明：
  * - 倍率动态分组默认开启，地区动态分组默认关闭。
  * - 倍率分组、地区分组可分别设置是否启用自动测速。
- * - 「选择节点倍率」控制 ⚡ 自动选择 允许收录的最大倍率（默认 2 倍）。
  * - 地区子组只包含节点，不包含 DIRECT / REJECT。
  * - Clash 不允许空 proxies、不允许同名组：
  *   分割组用主组占位；第二个分割组加 ② 区分。
+ *
+ * ★ 以下两项只在脚本里改，App 的「自定义规则开关」中不再显示：
+ *   1. 测速链接 / 超时 / 间隔 / 容差   -> 见下方「自动测速统一配置」
+ *   2. ⚡ 自动选择 的倍率过滤开关与上限 -> 见 AUTO_SELECT_RATIO_FILTER
  */
+
+// ============================================================
+// 自动测速统一配置（所有自动测速组共用，直接改本文件，不在 App 显示）
+// ============================================================
+const TEST_URL = 'http://www.gstatic.com/generate_204'; // 测速链接
+const TEST_TIMEOUT = 5000;   // 测速超时（毫秒）
+const TEST_INTERVAL = 7200;  // 测速间隔（秒）
+const TEST_TOLERANCE = 100;  // 延迟容差（毫秒）：新节点需快出该值才会被切换，避免频繁换 IP
+
+// ⚡ 自动选择 的倍率过滤（只在脚本里改，App 里不显示）
+const AUTO_SELECT_RATIO_FILTER = {
+  enable: true, // 是否启用倍率过滤
+  maxRatio: 2,  // 允许收录的最大倍率，超过该值的节点不进入 ⚡ 自动选择
+};
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
 
@@ -30,29 +47,23 @@ const SEPARATOR_GROUP_NAME_2 = '——国家——';
 const REGION_OVERVIEW_GROUP_NAME = '🌍 地区选择';
 const REGION_OTHER_GROUP_NAME = '🌐 其他';
 
-// ===== 统一测速配置 =====
-const TEST_INTERVAL = 7200;
-const TEST_URL = 'http://www.gstatic.com/generate_204';
-const TEST_TIMEOUT = 2000;
-
 /**
  * 自定义规则开关（键的顺序 = 客户端里的显示顺序）
  *
  * 1. ⚡ 自动选择              默认开
- * 2. 自动选择倍率过滤         默认开
- *    └ 选择节点倍率           默认 2（倍）
- * 3. 🛟 故障转移（策略组）    默认关
- * 4. 广告拦截                默认开
- * 5. 过滤信息节点             默认关（false = 保留订阅信息节点）
- * 6. 节点倍率动态分组         默认开
- * 7. 倍率分组自动测速         默认开
- * 8. 地区动态分组             默认关
- * 9. 地区分组自动测速         默认关
+ * 2. 🛟 故障转移（策略组）    默认关
+ * 3. 广告拦截                默认开
+ * 4. 过滤信息节点             默认关（false = 保留订阅信息节点）
+ * 5. 节点倍率动态分组         默认开
+ * 6. 倍率分组自动测速         默认开
+ * 7. 地区动态分组             默认关
+ * 8. 地区分组自动测速         默认关
+ *
+ * 注：倍率过滤相关（自动选择倍率过滤 / 选择节点倍率）已不在 App 显示，
+ *     需要调整请修改文件顶部的 AUTO_SELECT_RATIO_FILTER。
  */
 const ruleOptionsEnable = {
   [AUTO_GROUP_NAME]: true,
-  自动选择倍率过滤: true,
-  选择节点倍率: 2,
   [FALLBACK_GROUP_NAME]: false,
 
   广告拦截: true,
@@ -68,15 +79,13 @@ const ruleOptionsEnable = {
 
 /**
  * ⚡ 自动选择 允许收录的最大倍率。
- * 优先读「选择节点倍率」；若客户端把它渲染成布尔开关（true/false），
- * 或填了非法值，则回落到默认 2 倍。
+ * 非法值（NaN / 0 / 负数）一律回落到 2 倍。
  */
-function resolveAutoSelectMaxRatio() {
-  const value = parseFloat(ruleOptionsEnable.选择节点倍率);
-  return Number.isFinite(value) && value > 0 ? value : 2;
-}
-
-const AUTO_SELECT_MAX_RATIO = resolveAutoSelectMaxRatio();
+const AUTO_SELECT_MAX_RATIO =
+  Number.isFinite(AUTO_SELECT_RATIO_FILTER.maxRatio) &&
+  AUTO_SELECT_RATIO_FILTER.maxRatio > 0
+    ? AUTO_SELECT_RATIO_FILTER.maxRatio
+    : 2;
 
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
 
@@ -384,7 +393,7 @@ function main(config) {
                 url: TEST_URL,
                 interval: TEST_INTERVAL,
                 timeout: TEST_TIMEOUT,
-                tolerance: 50,
+                tolerance: TEST_TOLERANCE,
               }
             : {}),
         },
@@ -404,7 +413,7 @@ function main(config) {
               url: TEST_URL,
               interval: TEST_INTERVAL,
               timeout: TEST_TIMEOUT,
-              tolerance: 50,
+              tolerance: TEST_TOLERANCE,
             }
           : {}),
       },
@@ -457,7 +466,7 @@ function main(config) {
               url: TEST_URL,
               interval: TEST_INTERVAL,
               timeout: TEST_TIMEOUT,
-              tolerance: 50,
+              tolerance: TEST_TOLERANCE,
             }
           : {}),
       });
@@ -479,7 +488,8 @@ function main(config) {
     ruleOptionsEnable[FALLBACK_GROUP_NAME] !== false && proxyNames.length > 0;
   const enableAdblock = ruleOptionsEnable.广告拦截 !== false;
 
-  const enableAutoRatioFilter = ruleOptionsEnable.自动选择倍率过滤 !== false;
+  // 倍率过滤：由文件顶部的 AUTO_SELECT_RATIO_FILTER 控制（App 不显示）
+  const enableAutoRatioFilter = AUTO_SELECT_RATIO_FILTER.enable !== false;
   let autoTestProxies = proxyNames;
 
   if (enableAutoRatioFilter) {
@@ -489,7 +499,12 @@ function main(config) {
       return parseFloat(ratio) <= AUTO_SELECT_MAX_RATIO;
     });
 
-    if (autoTestProxies.length === 0) autoTestProxies = proxyNames;
+    if (autoTestProxies.length === 0) {
+      console.warn(
+        `[代理脚本] 所有节点倍率均高于 ${AUTO_SELECT_MAX_RATIO}，⚡ 自动选择已回退为全量节点`
+      );
+      autoTestProxies = proxyNames;
+    }
   }
 
   const groups = [];
@@ -517,6 +532,7 @@ function main(config) {
       url: TEST_URL,
       interval: TEST_INTERVAL,
       timeout: TEST_TIMEOUT,
+      tolerance: TEST_TOLERANCE,
     });
   }
 
