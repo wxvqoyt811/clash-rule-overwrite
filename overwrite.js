@@ -3,7 +3,7 @@
  *
  * 组顺序：
  *   🚀 节点选择 -> ⚡ 自动选择 -> 🐟 漏网之鱼 -> 🚫 广告拦截
- *   -> 📊 节点倍率 -> 🛟 故障转移 -> ——倍率—— -> 倍率子组
+ *   -> 🛟 故障转移 -> ——倍率—— -> 📊 节点倍率 -> 倍率子组
  *   ->（启用地区分组时）——国家—— -> 🌍 地区选择 -> 地区子组
  *
  * 说明：
@@ -559,10 +559,7 @@ function main(config) {
     });
   }
 
-  // 5) 节点倍率总览
-  if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
-
-  // 6) 故障转移
+  // 5) 故障转移
   if (enableFallback) {
     groups.push({
       name: FALLBACK_GROUP_NAME,
@@ -574,19 +571,19 @@ function main(config) {
     });
   }
 
-  // 7) 倍率动态组：前分割 -> 倍率子组 -> 地区启用时后分割
+  // 6) 倍率动态组：分割 -> 📊 节点倍率 -> 倍率子组
   if (ratioSubGroups.length > 0) {
     groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME));
+    if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
     groups.push(...ratioSubGroups);
-
-    if (enableRegionGrouping && regionSubGroups.length > 0) {
-      groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME_2));
-    }
   }
 
-  // 8) 地区动态组
-  if (regionOverviewGroup) groups.push(regionOverviewGroup);
-  if (regionSubGroups.length > 0) groups.push(...regionSubGroups);
+  // 7) 地区动态组：仅在启用「地区动态分组」时显示；分割 -> 🌍 地区选择 -> 地区子组
+  if (regionSubGroups.length > 0) {
+    groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME_2));
+    if (regionOverviewGroup) groups.push(regionOverviewGroup);
+    groups.push(...regionSubGroups);
+  }
 
   config['proxy-groups'] = groups;
 
