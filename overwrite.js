@@ -16,6 +16,15 @@
  * ★ 以下两项只在脚本里改，App 的「自定义规则开关」中不再显示：
  *   1. 测速链接 / 超时 / 间隔 / 容差   -> 见下方「自动测速统一配置」
  *   2. ⚡ 自动选择 的倍率过滤开关与上限 -> 见 AUTO_SELECT_RATIO_FILTER
+ *
+ * ── 本次修复摘要 ────────────────────────────────────────────
+ * [Bug1] text 格式规则集 behavior 默认改为 domain
+ *        （CloudflareCIDR.list 显式设为 ipcidr）
+ * [Bug2] 删除 nameserver-policy 的 '*': 'system'
+ *        未命中规则的域名改走 nameserver 的代理 DNS
+ * [Bug3] 倍率分组 key 数值归一化
+ *        x1 / x1.0 / x1.00 合并为同一个「倍率 x1」组
+ * ───────────────────────────────────────────────────────────
  */
 
 // ============================================================
@@ -364,8 +373,10 @@ function main(config) {
 
   if (enableRatioGrouping) {
     proxies.forEach((proxy) => {
-      const ratio = extractRatio(proxy.name);
-      if (ratio !== null) {
+      const rawRatio = extractRatio(proxy.name);
+      if (rawRatio !== null) {
+        // [Bug3] 数值归一化：x1 / x1.0 / x1.00 统一成 "1"，避免同一倍率拆成多个组
+        const ratio = String(parseFloat(rawRatio));
         if (!ratioMap.has(ratio)) ratioMap.set(ratio, []);
         ratioMap.get(ratio).push(proxy.name);
       } else {
@@ -633,7 +644,9 @@ function main(config) {
       `https://dns.google/dns-query#${mainGroup}`,
     ],
     'nameserver-policy': {
-      '*': 'system',
+      // [Bug2] 已删除 '*': 'system'：
+      // 未命中下列规则的域名改走上面的 nameserver（代理 DNS）；
+      // 内网规则集仍走 system，因为公网 DNS 无法解析内网域名。
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
       'rule-set:chinamedia_31': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
@@ -780,6 +793,9 @@ const RULE_PROVIDER_GROUPS = {
       name: 'cloudflarecidr_19',
       url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list',
       format: 'text',
+      // [Bug1] 该文件为 IP 段，显式设为 ipcidr；
+      //        若你确认它实际是域名列表，删掉本行即可（会自动落回 domain）。
+      behavior: 'ipcidr',
     },
     {
       name: 'youtube_26',
@@ -889,7 +905,9 @@ function buildRuleProviders(enableAdblock) {
 
       providers[name] = {
         type: 'http',
-        behavior: behavior || 'classical',
+        // [Bug1] text 格式默认按纯域名列表解析（domain）；yaml 仍用 classical。
+        //        显式声明 behavior（如 ipcidr）的条目优先。
+        behavior: behavior || (fmt === 'text' ? 'domain' : 'classical'),
         format: fmt,
         url,
         path: path || `./ruleset/${name}.${ext}`,
