@@ -596,7 +596,6 @@ function main(config) {
   config.rules = buildProxyRules(mainGroup, enableAdblock);
 
   config.mode = 'rule';
-  config['unified-delay'] = true;
   config['tcp-concurrent'] = true;
   config.ipv6 = true;
 
