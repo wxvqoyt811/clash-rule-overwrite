@@ -17,10 +17,16 @@
  *   1. 测速链接 / 超时 / 间隔 / 容差   -> 见下方「自动测速统一配置」
  *   2. ⚡ 自动选择 的倍率过滤开关与上限 -> 见 AUTO_SELECT_RATIO_FILTER
  *
- * ★★★ Cloudflare 人机验证修复（3 处）：
- *   1. FIXED_RULES_HEAD 增加 challenges.cloudflare.com / cloudflareinsights.com 走代理
- *   2. fake-ip-filter 移除 rule-set:direct_36
- *   3. PROXY_CATEGORY 末尾增加 geolocation-!cn 国外兜底代理
+ * ── 本次修复摘要 ────────────────────────────────────────────
+ * [Bug1] text 格式规则集 behavior 默认改为 domain
+ *        （CloudflareCIDR.list 显式设为 ipcidr）
+ * [Bug2] 删除 nameserver-policy 的 '*': 'system'
+ *        未命中规则的域名改走 nameserver 的代理 DNS
+ * [Bug3] 倍率分组 key 数值归一化
+ *        x1 / x1.0 / x1.00 合并为同一个「倍率 x1」组
+ * [清理] 移除 geolocation-!cn 规则集（源地址不可用），
+ *        国外域名兜底改由 GEOIP,CN,DIRECT + MATCH,🐟 漏网之鱼 承担
+ * ───────────────────────────────────────────────────────────
  */
 
 // ============================================================
@@ -29,7 +35,7 @@
 const TEST_URL = 'http://www.gstatic.com/generate_204'; // 测速链接
 const TEST_TIMEOUT = 5000;   // 测速超时（毫秒）
 const TEST_INTERVAL = 7200;  // 测速间隔（秒）
-const TEST_TOLERANCE = 0;    // 延迟容差（毫秒）：0 = 每次测速后始终切换到延迟最低的节点（已移除切换容差）
+const TEST_TOLERANCE = 100;  // 延迟容差（毫秒）：新节点需快出该值才会被切换，避免频繁换 IP
 
 // ⚡ 自动选择 的倍率过滤（只在脚本里改，App 里不显示）
 const AUTO_SELECT_RATIO_FILTER = {
@@ -369,8 +375,10 @@ function main(config) {
 
   if (enableRatioGrouping) {
     proxies.forEach((proxy) => {
-      const ratio = extractRatio(proxy.name);
-      if (ratio !== null) {
+      const rawRatio = extractRatio(proxy.name);
+      if (rawRatio !== null) {
+        // [Bug3] 数值归一化：x1 / x1.0 / x1.00 统一成 "1"，避免同一倍率拆成多个组
+        const ratio = String(parseFloat(rawRatio));
         if (!ratioMap.has(ratio)) ratioMap.set(ratio, []);
         ratioMap.get(ratio).push(proxy.name);
       } else {
@@ -596,6 +604,7 @@ function main(config) {
   config.rules = buildProxyRules(mainGroup, enableAdblock);
 
   config.mode = 'rule';
+  config['unified-delay'] = true;
   config['tcp-concurrent'] = true;
   config.ipv6 = true;
 
@@ -610,11 +619,7 @@ function main(config) {
     'fake-ip-range6': '2001:2::1/48',
     'fake-ip-filter': [
       'rule-set:localareanetwork_2',
-      // ★ 修复 2：不要把超大直连列表 direct_36 放进 fake-ip-filter。
-      //   否则列表里的 Cloudflare 等国外域名会被国内 DNS 真实解析（nameserver-policy 中
-      //   direct_36 指向 223.5.5.5），再走代理时出口 IP 与解析结果不一致，导致人机验证卡死。
-      //   直连域名的真实解析仍由 nameserver-policy / direct-nameserver 负责，无需放这里。
-      // 'rule-set:direct_36',
+      'rule-set:direct_36',
       'rule-set:chinamedia_31',
       'rule-set:bilibili_30',
       'rule-set:googlefcm_6',
@@ -641,7 +646,9 @@ function main(config) {
       `https://dns.google/dns-query#${mainGroup}`,
     ],
     'nameserver-policy': {
-      '*': 'system',
+      // [Bug2] 已删除 '*': 'system'：
+      // 未命中下列规则的域名改走上面的 nameserver（代理 DNS）；
+      // 内网规则集仍走 system，因为公网 DNS 无法解析内网域名。
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
       'rule-set:chinamedia_31': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
@@ -788,6 +795,9 @@ const RULE_PROVIDER_GROUPS = {
       name: 'cloudflarecidr_19',
       url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list',
       format: 'text',
+      // [Bug1] 该文件为 IP 段，显式设为 ipcidr；
+      //        若你确认它实际是域名列表，删掉本行即可（会自动落回 domain）。
+      behavior: 'ipcidr',
     },
     {
       name: 'youtube_26',
@@ -860,17 +870,6 @@ const RULE_PROVIDER_GROUPS = {
       url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/proxy.list',
       format: 'text',
     },
-
-    // ★ 修复 3：国外域名兜底代理（学 GitHub.js 的 geolocation-!cn）。
-    //   所有未被直连列表命中、也未被上面服务列表命中的国外域名，统一走代理，
-    //   保证 Cloudflare 等验证域名和主站走同一个出口 IP。
-    {
-      name: 'geolocation_!cn',
-      url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/master/geosite/geolocation-!cn.list',
-      behavior: 'domain',
-      format: 'text',
-      interval: 86400,
-    },
   ],
 };
 
@@ -887,11 +886,6 @@ const FIXED_RULES_HEAD = [
   'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve',
   'IP-CIDR,224.0.0.0/4,DIRECT,no-resolve',
   'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
-
-  // ★ 修复 1：Cloudflare 人机验证（Turnstile）必须和主站走同一个代理出口，
-  //   否则会一直转圈 / 加载不出来。放在最前面，优先级高于所有直连列表。
-  'DOMAIN-SUFFIX,challenges.cloudflare.com,__MAIN_GROUP__',
-  'DOMAIN-SUFFIX,cloudflareinsights.com,__MAIN_GROUP__',
 
   // Google Play 必须抢在直连列表前走代理
   'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__',
@@ -913,7 +907,9 @@ function buildRuleProviders(enableAdblock) {
 
       providers[name] = {
         type: 'http',
-        behavior: behavior || 'classical',
+        // [Bug1] text 格式默认按纯域名列表解析（domain）；yaml 仍用 classical。
+        //        显式声明 behavior（如 ipcidr）的条目优先。
+        behavior: behavior || (fmt === 'text' ? 'domain' : 'classical'),
         format: fmt,
         url,
         path: path || `./ruleset/${name}.${ext}`,
