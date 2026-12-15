@@ -19,7 +19,7 @@
  *
  * ── 本次修复摘要 ────────────────────────────────────────────
  * [Bug1] text 格式规则集 behavior 默认改为 domain
- *        （CloudflareCIDR.list 显式设为 ipcidr）
+ *        （CloudflareCIDR.list 显式设为 classical）
  * [Bug2] 删除 nameserver-policy 的 '*': 'system'
  *        未命中规则的域名改走 nameserver
  * [Bug3] 倍率分组 key 数值归一化
@@ -30,6 +30,20 @@
  *        nameserver 去掉 #${mainGroup}，地址保持 1.1.1.1 /
  *        https://dns.google/dns-query 不变，默认本机直连；
  *        其余 DNS 配置保持原样。
+ * [优化] 参考 AIsouler/MyClash 的 DNS 设计：
+ *        1. nameserver-policy 增加 '*': 'system' 兜底，
+ *           常规域名解析走系统 DNS，不走代理，地址仍保留原样；
+ *        2. 增加 hosts 映射 doh.pub / dns.google，
+ *           避免 DoH 服务器域名解析自举；
+ *        3. CloudflareCIDR.list 的 behavior 改为 classical，
+ *           修复 invalid Ipcidr 刷屏。
+ * [修复] fake-ip-filter 移除 classical 类型的规则集引用：
+ *        bilibili_30 / googlefcm_6 是 YAML/classical，
+ *        fake-ip-filter 仅支持 domain 规则集，移除后不再报
+ *        "provider is Classical, only matching it contain domain rule"。
+ * [分流] 精简分流规则：
+ *        中国域名 / 中国 IP / 本地内网 / DNS 直连，
+ *        其余域名全部走 🐟 漏网之鱼 分组（默认代理）。
  * ───────────────────────────────────────────────────────────
  */
 
@@ -605,12 +619,20 @@ function main(config) {
   config['proxy-groups'] = groups;
 
   config['rule-providers'] = buildRuleProviders(enableAdblock);
-  config.rules = buildProxyRules(mainGroup, enableAdblock);
+  config.rules = buildProxyRules(mainGroup);
 
   config.mode = 'rule';
   config['unified-delay'] = true;
   config['tcp-concurrent'] = true;
   config.ipv6 = true;
+
+  // [优化] 借鉴 GitHub.js：给 DoH/DoT 服务器域名直接映射 IP，
+  //        避免 default-nameserver 解析 doh.pub / dns.google 时自举。
+  config.hosts = {
+    ...(config.hosts && typeof config.hosts === 'object' ? config.hosts : {}),
+    'doh.pub': ['1.12.12.12', '120.53.53.53'],
+    'dns.google': ['8.8.8.8', '8.8.4.4'],
+  };
 
   config.dns = {
     enable: true,
@@ -625,8 +647,9 @@ function main(config) {
       'rule-set:localareanetwork_2',
       'rule-set:direct_36',
       'rule-set:chinamedia_31',
-      'rule-set:bilibili_30',
-      'rule-set:googlefcm_6',
+      // [修复] bilibili_30 / googlefcm_6 是 classical 规则集，
+      //        fake-ip-filter 仅支持 domain 规则集，故移除，避免
+      //        "provider is Classical, only matching it contain domain rule"。
       '+.local',
       '+.lan',
       '+.arpa',
@@ -652,6 +675,11 @@ function main(config) {
       'https://dns.google/dns-query',
     ],
     'nameserver-policy': {
+      // [优化] 借鉴 GitHub.js：'*': 'system' 兜底，
+      //        常规域名用系统 DNS 解析，不走代理，
+      //        避免国内直连 1.1.1.1 / dns.google 不通导致解析超时；
+      //        下面更具体的规则集策略优先级高于 '*'。
+      '*': 'system',
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
       'rule-set:chinamedia_31': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
@@ -798,9 +826,9 @@ const RULE_PROVIDER_GROUPS = {
       name: 'cloudflarecidr_19',
       url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list',
       format: 'text',
-      // [Bug1] 该文件为 IP 段，显式设为 ipcidr；
-      //        若你确认它实际是域名列表，删掉本行即可（会自动落回 domain）。
-      behavior: 'ipcidr',
+      // [Bug1] 该文件内容是 classical 规则（IP-CIDR,xxx,no-resolve），
+      //        必须用 classical 解析；设为 ipcidr 会报 invalid Ipcidr。
+      behavior: 'classical',
     },
     {
       name: 'youtube_26',
@@ -911,7 +939,7 @@ function buildRuleProviders(enableAdblock) {
       providers[name] = {
         type: 'http',
         // [Bug1] text 格式默认按纯域名列表解析（domain）；yaml 仍用 classical。
-        //        显式声明 behavior（如 ipcidr）的条目优先。
+        //        显式声明 behavior（如 classical / ipcidr）的条目优先。
         behavior: behavior || (fmt === 'text' ? 'domain' : 'classical'),
         format: fmt,
         url,
@@ -924,26 +952,41 @@ function buildRuleProviders(enableAdblock) {
   return providers;
 }
 
-function buildProxyRules(mainGroup, enableAdblock) {
+function buildProxyRules(mainGroup) {
   const rules = FIXED_RULES_HEAD.map((line) =>
     line.replace(/__MAIN_GROUP__/g, mainGroup)
   );
 
-  if (enableAdblock) {
-    RULE_PROVIDER_GROUPS[ADBLOCK_CATEGORY].forEach((p) => {
-      rules.push(`RULE-SET,${p.name},${ADBLOCK_GROUP_NAME}`);
-    });
-  }
+  // DNS 除外：DNS 服务器域名 / 地址直接直连，不走代理分流
+  rules.push(
+    'DOMAIN-SUFFIX,doh.pub,DIRECT',
+    'DOMAIN-SUFFIX,dns.alidns.com,DIRECT',
+    'DOMAIN-SUFFIX,dns.google,DIRECT',
+    'IP-CIDR,1.1.1.1/32,DIRECT,no-resolve',
+    'IP-CIDR,8.8.8.8/32,DIRECT,no-resolve',
+    'IP-CIDR,8.8.4.4/32,DIRECT,no-resolve',
+    'IP-CIDR,223.5.5.5/32,DIRECT,no-resolve',
+    'IP-CIDR,119.29.29.29/32,DIRECT,no-resolve',
+    'IP-CIDR,114.114.114.114/32,DIRECT,no-resolve'
+  );
 
-  RULE_PROVIDER_GROUPS[DIRECT_CATEGORY].forEach((p) => {
-    rules.push(`RULE-SET,${p.name},DIRECT`);
-  });
+  // 内网域名直连
+  rules.push('RULE-SET,localareanetwork_2,DIRECT');
 
-  RULE_PROVIDER_GROUPS[PROXY_CATEGORY].forEach((p) => {
-    rules.push(`RULE-SET,${p.name},${mainGroup}`);
-  });
+  // 中国域名直连
+  rules.push('RULE-SET,direct_36,DIRECT');
+  rules.push('RULE-SET,chinamedia_31,DIRECT');
+  rules.push('RULE-SET,bilibili_30,DIRECT');
+  rules.push('RULE-SET,bilibilihmt_29,DIRECT');
+  rules.push('RULE-SET,steamcn_8,DIRECT');
 
+  // 中国公司 IP 直连
+  rules.push('RULE-SET,chinacompanyip_38,DIRECT');
+
+  // 中国 IP 直连
   rules.push('GEOIP,CN,DIRECT');
+
+  // 规则集里没匹配到的域名，全部走漏网之鱼分组（默认选中主组，即代理）
   rules.push(`MATCH,${FINAL_GROUP_NAME}`);
 
   return rules;
