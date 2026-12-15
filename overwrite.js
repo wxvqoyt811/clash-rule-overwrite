@@ -95,30 +95,6 @@ function makeRegionRule(name, words = [], codes = [], flags = []) {
 
 const REGION_RULES = [
   makeRegionRule(
-    '🇭🇰 香港',
-    ['香港', 'Hong Kong', 'HongKong', '深港'],
-    ['HK', 'HKG'],
-    ['🇭🇰']
-  ),
-  makeRegionRule(
-    '🇹🇼 台湾',
-    ['台湾', '台灣', 'Taiwan', '台北', '新北', '台中', '高雄'],
-    ['TW', 'TWN'],
-    ['🇹🇼']
-  ),
-  makeRegionRule(
-    '🇯🇵 日本',
-    ['日本', 'Japan', '东京', '東京', '大阪'],
-    ['JP', 'JPN'],
-    ['🇯🇵']
-  ),
-  makeRegionRule(
-    '🇸🇬 新加坡',
-    ['新加坡', '狮城', 'Singapore', '樟宜'],
-    ['SG', 'SGP'],
-    ['🇸🇬']
-  ),
-  makeRegionRule(
     '🇺🇸 美国',
     [
       '美国',
@@ -138,40 +114,58 @@ const REGION_RULES = [
     ['🇺🇸']
   ),
   makeRegionRule(
+    '🇭🇰 香港',
+    ['香港', 'Hong Kong', 'HongKong', '深港'],
+    ['HK', 'HKG'],
+    ['🇭🇰']
+  ),
+  makeRegionRule(
+    '🇲🇴 澳门',
+    ['澳门', '澳門', 'Macau', 'Macao', '氹仔', '路环'],
+    ['MO', 'MAC'],
+    ['🇲🇴']
+  ),
+  makeRegionRule(
+    '🇹🇼 台湾',
+    ['台湾', '台灣', 'Taiwan', '台北', '新北', '台中', '高雄'],
+    ['TW', 'TWN'],
+    ['🇹🇼']
+  ),
+  makeRegionRule(
+    '🇯🇵 日本',
+    ['日本', 'Japan', '东京', '東京', '大阪', '埼玉', '名古屋', '福冈'],
+    ['JP', 'JPN'],
+    ['🇯🇵']
+  ),
+  makeRegionRule(
+    '🇸🇬 新加坡',
+    ['新加坡', '狮城', 'Singapore', '樟宜'],
+    ['SG', 'SGP'],
+    ['🇸🇬']
+  ),
+  makeRegionRule(
     '🇰🇷 韩国',
-    ['韩国', '韓國', 'Korea', '首尔', '首爾', '春川'],
+    ['韩国', '韓國', 'Korea', '首尔', '首爾', '春川', '釜山'],
     ['KR', 'KOR'],
     ['🇰🇷']
   ),
   makeRegionRule(
     '🇬🇧 英国',
-    ['英国', '英國', 'United Kingdom', 'Britain', '伦敦', '倫敦'],
+    ['英国', '英國', 'United Kingdom', 'Britain', '伦敦', '倫敦', '曼彻斯特'],
     ['UK', 'GB', 'GBR'],
     ['🇬🇧']
   ),
   makeRegionRule(
     '🇩🇪 德国',
-    ['德国', '德國', 'Germany', '法兰克福', '法蘭克福'],
+    ['德国', '德國', 'Germany', '法兰克福', '法蘭克福', '柏林', '慕尼黑'],
     ['DE', 'DEU'],
     ['🇩🇪']
   ),
   makeRegionRule(
     '🇫🇷 法国',
-    ['法国', '法國', 'France', '巴黎', '马赛'],
+    ['法国', '法國', 'France', '巴黎', '马赛', '里昂'],
     ['FR', 'FRA'],
     ['🇫🇷']
-  ),
-  makeRegionRule(
-    '🇳🇱 荷兰',
-    ['荷兰', '荷蘭', 'Netherlands', '阿姆斯特丹'],
-    ['NL', 'NLD'],
-    ['🇳🇱']
-  ),
-  makeRegionRule(
-    '🇷🇺 俄罗斯',
-    ['俄罗斯', '俄羅斯', 'Russia', '莫斯科', '圣彼得堡'],
-    ['RU', 'RUS'],
-    ['🇷🇺']
   ),
   makeRegionRule(
     '🇨🇦 加拿大',
@@ -181,51 +175,9 @@ const REGION_RULES = [
   ),
   makeRegionRule(
     '🇦🇺 澳大利亚',
-    ['澳大利亚', '澳洲', 'Australia', '悉尼', '雪梨', '墨尔本'],
+    ['澳大利亚', '澳洲', 'Australia', '悉尼', '雪梨', '墨尔本', '布里斯班'],
     ['AU', 'AUS'],
     ['🇦🇺']
-  ),
-  makeRegionRule(
-    '🇲🇾 马来西亚',
-    ['马来西亚', '馬來西亞', 'Malaysia', '吉隆坡'],
-    ['MY', 'MYS'],
-    ['🇲🇾']
-  ),
-  makeRegionRule(
-    '🇹🇭 泰国',
-    ['泰国', '泰國', 'Thailand', '曼谷'],
-    ['TH', 'THA'],
-    ['🇹🇭']
-  ),
-  makeRegionRule(
-    '🇻🇳 越南',
-    ['越南', 'Vietnam', '胡志明', '河内'],
-    ['VN', 'VNM'],
-    ['🇻🇳']
-  ),
-  makeRegionRule(
-    '🇵🇭 菲律宾',
-    ['菲律宾', '菲律賓', 'Philippines', '马尼拉', '馬尼拉'],
-    ['PH', 'PHL'],
-    ['🇵🇭']
-  ),
-  makeRegionRule(
-    '🇮🇳 印度',
-    ['印度', 'India', '孟买', '孟買'],
-    ['IN', 'IND'],
-    ['🇮🇳']
-  ),
-  makeRegionRule(
-    '🇹🇷 土耳其',
-    ['土耳其', 'Turkey', 'Türkiye', '伊斯坦布尔'],
-    ['TR', 'TUR'],
-    ['🇹🇷']
-  ),
-  makeRegionRule(
-    '🇧🇷 巴西',
-    ['巴西', 'Brazil', '圣保罗', '聖保羅'],
-    ['BR', 'BRA'],
-    ['🇧🇷']
   ),
   makeRegionRule(
     '🇦🇷 阿根廷',
@@ -234,46 +186,16 @@ const REGION_RULES = [
     ['🇦🇷']
   ),
   makeRegionRule(
-    '🇿🇦 南非',
-    ['南非', 'South Africa', '约翰内斯堡'],
-    ['ZA', 'ZAF'],
-    ['🇿🇦']
+    '🇫🇮 芬兰',
+    ['芬兰', '芬蘭', 'Finland', '赫尔辛基', '赫爾辛基'],
+    ['FI', 'FIN'],
+    ['🇫🇮']
   ),
   makeRegionRule(
-    '🇦🇪 阿联酋',
-    ['阿联酋', '阿聯酋', 'United Arab Emirates', 'Dubai', '迪拜'],
-    ['AE', 'ARE'],
-    ['🇦🇪']
-  ),
-  makeRegionRule(
-    '🇮🇱 以色列',
-    ['以色列', 'Israel', '特拉维夫'],
-    ['IL', 'ISR'],
-    ['🇮🇱']
-  ),
-  makeRegionRule(
-    '🇨🇭 瑞士',
-    ['瑞士', 'Switzerland', '苏黎世'],
-    ['CH', 'CHE'],
-    ['🇨🇭']
-  ),
-  makeRegionRule(
-    '🇸🇪 瑞典',
-    ['瑞典', 'Sweden', '斯德哥尔摩'],
-    ['SE', 'SWE'],
-    ['🇸🇪']
-  ),
-  makeRegionRule(
-    '🇵🇱 波兰',
-    ['波兰', '波蘭', 'Poland', '华沙'],
-    ['PL', 'POL'],
-    ['🇵🇱']
-  ),
-  makeRegionRule(
-    '🇺🇦 乌克兰',
-    ['乌克兰', '烏克蘭', 'Ukraine', '基辅'],
-    ['UA', 'UKR'],
-    ['🇺🇦']
+    '🇮🇹 意大利',
+    ['意大利', '義大利', 'Italy', '米兰', '米蘭', '罗马', '羅馬'],
+    ['IT', 'ITA'],
+    ['🇮🇹']
   ),
 ];
 
