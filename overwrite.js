@@ -21,11 +21,15 @@
  * [Bug1] text 格式规则集 behavior 默认改为 domain
  *        （CloudflareCIDR.list 显式设为 ipcidr）
  * [Bug2] 删除 nameserver-policy 的 '*': 'system'
- *        未命中规则的域名改走 nameserver 的代理 DNS
+ *        未命中规则的域名改走 nameserver
  * [Bug3] 倍率分组 key 数值归一化
  *        x1 / x1.0 / x1.00 合并为同一个「倍率 x1」组
  * [清理] 移除 geolocation-!cn 规则集（源地址不可用），
  *        国外域名兜底改由 GEOIP,CN,DIRECT + MATCH,🐟 漏网之鱼 承担
+ * [修复] DNS 不再走代理节点
+ *        nameserver 全部走 DIRECT（国内 DoH / 国内 UDP），
+ *        default-nameserver、proxy-server-nameserver 使用纯 IP 直连，
+ *        避免 DNS 依赖 url-test 代理组造成自举与 context canceled 刷屏。
  * ───────────────────────────────────────────────────────────
  */
 
@@ -631,24 +635,26 @@ function main(config) {
       'ntp.*.com',
       '+.market.xiaomi.com',
     ],
+    // 纯 IP，用于引导解析 nameserver 中出现的域名（如 doh.pub / dns.alidns.com）
     'default-nameserver': [
-      '114.114.114.114#DIRECT',
-      'tls://223.5.5.5#DIRECT',
-      'https://1.12.12.12/dns-query#DIRECT',
+      '223.5.5.5',
+      '119.29.29.29',
+      '114.114.114.114',
     ],
+    // 解析机场服务器域名，纯 IP 直连，禁止依赖代理
     'proxy-server-nameserver': [
+      '223.5.5.5#DIRECT',
+      '119.29.29.29#DIRECT',
       '114.114.114.114#DIRECT',
-      'tls://223.5.5.5#DIRECT',
-      'https://doh.pub/dns-query#DIRECT',
     ],
+    // [修复] DNS 不再走代理节点：全部直连国内 DoH / 国内 UDP
     nameserver: [
-      `1.1.1.1#${mainGroup}`,
-      `https://dns.google/dns-query#${mainGroup}`,
+      'https://doh.pub/dns-query#DIRECT',
+      'https://dns.alidns.com/dns-query#DIRECT',
+      '223.5.5.5#DIRECT',
+      '119.29.29.29#DIRECT',
     ],
     'nameserver-policy': {
-      // [Bug2] 已删除 '*': 'system'：
-      // 未命中下列规则的域名改走上面的 nameserver（代理 DNS）；
-      // 内网规则集仍走 system，因为公网 DNS 无法解析内网域名。
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
       'rule-set:chinamedia_31': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
