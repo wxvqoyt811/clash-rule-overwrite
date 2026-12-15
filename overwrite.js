@@ -1,65 +1,28 @@
-/**
- * 代理分流覆写脚本
- *
- * 组顺序：
- *   🚀 节点选择 -> ⚡ 自动选择 -> 🐟 漏网之鱼 -> 🚫 广告拦截
- *   -> 🛟 故障转移 -> ——倍率—— -> 📊 节点倍率 -> 倍率子组
- *   ->（启用地区分组时）——国家—— -> 🌍 地区选择 -> 地区子组
- *
- * 说明：
- * - 倍率动态分组默认开启，地区动态分组默认关闭。
- * - 倍率分组、地区分组可分别设置是否启用自动测速。
- * - 地区子组只包含节点，不包含 DIRECT / REJECT。
- * - Clash 不允许空 proxies、不允许同名组：
- *   分割组用主组占位；第二个分割组加 ② 区分。
- *
- * ★ 以下两项只在脚本里改，App 的「自定义规则开关」中不再显示：
- *   1. 测速链接 / 超时 / 间隔 / 容差   -> 见下方「自动测速统一配置」
- *   2. ⚡ 自动选择 的倍率过滤开关与上限 -> 见 AUTO_SELECT_RATIO_FILTER
- *
- * ── 本次修复摘要 ────────────────────────────────────────────
- * [Bug1] text 格式规则集 behavior 默认改为 domain
- *        （CloudflareCIDR.list 显式设为 classical）
- * [Bug2] 删除 nameserver-policy 的 '*': 'system'
- *        未命中规则的域名改走 nameserver
- * [Bug3] 倍率分组 key 数值归一化
- *        x1 / x1.0 / x1.00 合并为同一个「倍率 x1」组
- * [清理] 移除 geolocation-!cn 规则集（源地址不可用），
- *        国外域名兜底改由 GEOIP,CN,DIRECT + MATCH,🐟 漏网之鱼 承担
- * [修复] DNS 不再走代理节点
- *        nameserver 去掉 #${mainGroup}，地址保持 1.1.1.1 /
- *        https://dns.google/dns-query 不变，默认本机直连；
- *        其余 DNS 配置保持原样。
- * [优化] 参考 AIsouler/MyClash 的 DNS 设计：
- *        1. nameserver-policy 增加 '*': 'system' 兜底，
- *           常规域名解析走系统 DNS，不走代理，地址仍保留原样；
- *        2. 增加 hosts 映射 doh.pub / dns.google，
- *           避免 DoH 服务器域名解析自举；
- *        3. CloudflareCIDR.list 的 behavior 改为 classical，
- *           修复 invalid Ipcidr 刷屏。
- * [修复] fake-ip-filter 移除 classical 类型的规则集引用：
- *        bilibili_30 / googlefcm_6 是 YAML/classical，
- *        fake-ip-filter 仅支持 domain 规则集，移除后不再报
- *        "provider is Classical, only matching it contain domain rule"。
- * [分流] 精简分流规则：
- *        中国域名 / 中国 IP / 本地内网 / DNS 直连，
- *        其余域名全部走 🐟 漏网之鱼 分组（默认代理）。
- * ───────────────────────────────────────────────────────────
- */
+const TEST_URL = 'http://www.gstatic.com/generate_204';
+const TEST_TIMEOUT = 2000;
+const TEST_INTERVAL = 7200;
+const TEST_TOLERANCE = 0;
 
-// ============================================================
-// 自动测速统一配置（所有自动测速组共用，直接改本文件，不在 App 显示）
-// ============================================================
-const TEST_URL = 'http://www.gstatic.com/generate_204'; // 测速链接
-const TEST_TIMEOUT = 2000;   // 测速超时（毫秒）
-const TEST_INTERVAL = 7200;  // 测速间隔（秒）
-const TEST_TOLERANCE = 0;  // 延迟容差（毫秒）：新节点需快出该值才会被切换，避免频繁换 IP
-
-// ⚡ 自动选择 的倍率过滤（只在脚本里改，App 里不显示）
 const AUTO_SELECT_RATIO_FILTER = {
-  enable: true, // 是否启用倍率过滤
-  maxRatio: 2,  // 允许收录的最大倍率，超过该值的节点不进入 ⚡ 自动选择
+  enable: true,
+  maxRatio: 2,
 };
+
+const ENABLE_PROXY_RULESETS = false;
+const ENABLE_DNS_DIRECT_RULES = false;
+
+const ENABLED_DIRECT_SETS = [
+  'localareanetwork_2',
+  'direct_36',
+  'chinamedia_31',
+  'bilibili_30',
+  'bilibilihmt_29',
+  'steamcn_8',
+  'chinacompanyip_38',
+  'download_39',
+  // 'unban_3',
+  // 'cfnat_1',
+];
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
 
@@ -76,28 +39,13 @@ const SEPARATOR_GROUP_NAME_2 = '——国家——';
 const REGION_OVERVIEW_GROUP_NAME = '🌍 地区选择';
 const REGION_OTHER_GROUP_NAME = '🌐 其他';
 
-/**
- * 自定义规则开关（键的顺序 = 客户端里的显示顺序）
- *
- * 1. ⚡ 自动选择              默认开
- * 2. 🛟 故障转移（策略组）    默认关
- * 3. 广告拦截                默认开
- * 4. 过滤信息节点             默认关（false = 保留订阅信息节点）
- * 5. 节点倍率动态分组         默认开
- * 6. 倍率分组自动测速         默认开
- * 7. 地区动态分组             默认关
- * 8. 地区分组自动测速         默认关
- *
- * 注：倍率过滤相关（自动选择倍率过滤 / 选择节点倍率）已不在 App 显示，
- *     需要调整请修改文件顶部的 AUTO_SELECT_RATIO_FILTER。
- */
 const ruleOptionsEnable = {
   [AUTO_GROUP_NAME]: true,
   [FALLBACK_GROUP_NAME]: false,
 
   广告拦截: true,
 
-  过滤信息节点: false, // true=移除订阅信息节点；false=保留
+  过滤信息节点: false,
 
   节点倍率动态分组: true,
   倍率分组自动测速: true,
@@ -106,10 +54,6 @@ const ruleOptionsEnable = {
   地区分组自动测速: false,
 };
 
-/**
- * ⚡ 自动选择 允许收录的最大倍率。
- * 非法值（NaN / 0 / 负数）一律回落到 2 倍。
- */
 const AUTO_SELECT_MAX_RATIO =
   Number.isFinite(AUTO_SELECT_RATIO_FILTER.maxRatio) &&
   AUTO_SELECT_RATIO_FILTER.maxRatio > 0
@@ -118,10 +62,6 @@ const AUTO_SELECT_MAX_RATIO =
 
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
 
-/**
- * 从节点名称中提取倍率。
- * 支持：x0.1 / X1.0 / ×0.1 / *0.1 / 0.1x / 1.0X / 0.1倍
- */
 function extractRatio(name) {
   if (typeof name !== 'string') return null;
 
@@ -141,7 +81,6 @@ function extractRatio(name) {
   return null;
 }
 
-// ===== 地区识别 =====
 function regionCodePattern(codes) {
   return `(?:^|[^A-Za-z])(?:${codes.join('|')})(?=\\d|[^A-Za-z]|$)`;
 }
@@ -345,10 +284,6 @@ function detectRegion(name) {
   return REGION_OTHER_GROUP_NAME;
 }
 
-/**
- * 分割组只用于 UI 分隔。
- * Clash 不允许空 proxies，这里用主组占位；规则不会引用分割组。
- */
 function createSeparatorGroup(name) {
   return {
     name,
@@ -362,7 +297,6 @@ function main(config) {
 
   const mainGroup = MAIN_GROUP_NAME;
 
-  // 只有真实策略组才出现在 Bettbox 的策略组开关中（主组已固定，不再提供开关）
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
     (key) => key === AUTO_GROUP_NAME || key === FALLBACK_GROUP_NAME
   );
@@ -383,7 +317,6 @@ function main(config) {
   const proxyNames = proxies.map((proxy) => proxy.name);
   const usableNames = proxyNames.length > 0 ? proxyNames : ['DIRECT'];
 
-  // ===== 倍率动态分组 =====
   const enableRatioGrouping =
     ruleOptionsEnable.节点倍率动态分组 !== false && proxyNames.length > 0;
   const enableRatioAutoTest = ruleOptionsEnable.倍率分组自动测速 !== false;
@@ -395,7 +328,6 @@ function main(config) {
     proxies.forEach((proxy) => {
       const rawRatio = extractRatio(proxy.name);
       if (rawRatio !== null) {
-        // [Bug3] 数值归一化：x1 / x1.0 / x1.00 统一成 "1"，避免同一倍率拆成多个组
         const ratio = String(parseFloat(rawRatio));
         if (!ratioMap.has(ratio)) ratioMap.set(ratio, []);
         ratioMap.get(ratio).push(proxy.name);
@@ -463,7 +395,6 @@ function main(config) {
         }
       : null;
 
-  // ===== 地区动态分组 =====
   const enableRegionGrouping =
     ruleOptionsEnable.地区动态分组 === true && proxyNames.length > 0;
   const enableRegionAutoTest = ruleOptionsEnable.地区分组自动测速 === true;
@@ -512,14 +443,12 @@ function main(config) {
     }
   }
 
-  // ===== 其他开关 =====
   const enableAuto =
     ruleOptionsEnable[AUTO_GROUP_NAME] !== false && proxyNames.length > 0;
   const enableFallback =
     ruleOptionsEnable[FALLBACK_GROUP_NAME] !== false && proxyNames.length > 0;
   const enableAdblock = ruleOptionsEnable.广告拦截 !== false;
 
-  // 倍率过滤：由文件顶部的 AUTO_SELECT_RATIO_FILTER 控制（App 不显示）
   const enableAutoRatioFilter = AUTO_SELECT_RATIO_FILTER.enable !== false;
   let autoTestProxies = proxyNames;
 
@@ -540,7 +469,6 @@ function main(config) {
 
   const groups = [];
 
-  // 1) 主策略组
   const selectProxies = [];
   if (enableAuto) selectProxies.push(AUTO_GROUP_NAME);
   if (enableFallback) selectProxies.push(FALLBACK_GROUP_NAME);
@@ -554,7 +482,6 @@ function main(config) {
     proxies: selectProxies,
   });
 
-  // 2) 自动选择
   if (enableAuto) {
     groups.push({
       name: AUTO_GROUP_NAME,
@@ -567,7 +494,6 @@ function main(config) {
     });
   }
 
-  // 3) 漏网之鱼
   const finalProxies = [mainGroup];
   if (ratioOverviewGroup) finalProxies.push(RATIO_GROUP_NAME);
   if (regionOverviewGroup) finalProxies.push(REGION_OVERVIEW_GROUP_NAME);
@@ -581,7 +507,6 @@ function main(config) {
     proxies: finalProxies,
   });
 
-  // 4) 广告拦截
   if (enableAdblock) {
     groups.push({
       name: ADBLOCK_GROUP_NAME,
@@ -590,7 +515,6 @@ function main(config) {
     });
   }
 
-  // 5) 故障转移
   if (enableFallback) {
     groups.push({
       name: FALLBACK_GROUP_NAME,
@@ -602,14 +526,12 @@ function main(config) {
     });
   }
 
-  // 6) 倍率动态组：分割 -> 📊 节点倍率 -> 倍率子组
   if (ratioSubGroups.length > 0) {
     groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME));
     if (ratioOverviewGroup) groups.push(ratioOverviewGroup);
     groups.push(...ratioSubGroups);
   }
 
-  // 7) 地区动态组：仅在启用「地区动态分组」时显示；分割 -> 🌍 地区选择 -> 地区子组
   if (regionSubGroups.length > 0) {
     groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME_2));
     if (regionOverviewGroup) groups.push(regionOverviewGroup);
@@ -618,16 +540,13 @@ function main(config) {
 
   config['proxy-groups'] = groups;
 
-  config['rule-providers'] = buildRuleProviders(enableAdblock);
-  config.rules = buildProxyRules(mainGroup);
+  config.rules = buildProxyRules(mainGroup, enableAdblock);
 
   config.mode = 'rule';
   config['unified-delay'] = true;
   config['tcp-concurrent'] = true;
   config.ipv6 = true;
 
-  // [优化] 借鉴 GitHub.js：给 DoH/DoT 服务器域名直接映射 IP，
-  //        避免 default-nameserver 解析 doh.pub / dns.google 时自举。
   config.hosts = {
     ...(config.hosts && typeof config.hosts === 'object' ? config.hosts : {}),
     'doh.pub': ['1.12.12.12', '120.53.53.53'],
@@ -647,9 +566,6 @@ function main(config) {
       'rule-set:localareanetwork_2',
       'rule-set:direct_36',
       'rule-set:chinamedia_31',
-      // [修复] bilibili_30 / googlefcm_6 是 classical 规则集，
-      //        fake-ip-filter 仅支持 domain 规则集，故移除，避免
-      //        "provider is Classical, only matching it contain domain rule"。
       '+.local',
       '+.lan',
       '+.arpa',
@@ -668,17 +584,11 @@ function main(config) {
       'tls://223.5.5.5#DIRECT',
       'https://doh.pub/dns-query#DIRECT',
     ],
-    // [修复] 去掉 #${mainGroup}：DNS 地址保持不变，但不再经代理节点请求，
-    //        nameserver 不带代理后缀时 Mihomo 默认走本机直连。
     nameserver: [
       '1.1.1.1',
       'https://dns.google/dns-query',
     ],
     'nameserver-policy': {
-      // [优化] 借鉴 GitHub.js：'*': 'system' 兜底，
-      //        常规域名用系统 DNS 解析，不走代理，
-      //        避免国内直连 1.1.1.1 / dns.google 不通导致解析超时；
-      //        下面更具体的规则集策略优先级高于 '*'。
       '*': 'system',
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
@@ -689,10 +599,12 @@ function main(config) {
     'direct-nameserver-follow-policy': true,
   };
 
+  const referencedRuleSets = collectReferencedRuleSetNames(config.rules, config.dns);
+  config['rule-providers'] = buildRuleProviders(enableAdblock, referencedRuleSets);
+
   return config;
 }
 
-// ==================== 规则集分类 ====================
 const ADBLOCK_CATEGORY = '广告拦截';
 const DIRECT_CATEGORY = '直连';
 const PROXY_CATEGORY = '代理';
@@ -742,15 +654,6 @@ const RULE_PROVIDER_GROUPS = {
       url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/direct.list',
       format: 'text',
     },
-
-    // 已停用：ChinaDomain.list 含 googleapis.cn / Google Play 域名，
-    // 会抢在 Play 代理规则前把下载流量直连。需要恢复时取消注释。
-    // {
-    //   name: 'chinadomain_37',
-    //   url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/ChinaDomain.list',
-    //   format: 'text',
-    // },
-
     {
       name: 'chinacompanyip_38',
       url: 'https://raw.githubusercontent.com/wxvqoyt811/ACL4SSR1/master/Clash/Providers/ChinaCompanyIp.yaml',
@@ -826,8 +729,6 @@ const RULE_PROVIDER_GROUPS = {
       name: 'cloudflarecidr_19',
       url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list',
       format: 'text',
-      // [Bug1] 该文件内容是 classical 规则（IP-CIDR,xxx,no-resolve），
-      //        必须用 classical 解析；设为 ipcidr 会报 invalid Ipcidr。
       behavior: 'classical',
     },
     {
@@ -904,9 +805,7 @@ const RULE_PROVIDER_GROUPS = {
   ],
 };
 
-// ==================== 固定规则 ====================
 const FIXED_RULES_HEAD = [
-  // 本地/内网直连
   'DOMAIN-SUFFIX,local,DIRECT',
   'DOMAIN,injections.adguard.org,DIRECT',
   'DOMAIN,local.adguard.org,DIRECT',
@@ -918,28 +817,65 @@ const FIXED_RULES_HEAD = [
   'IP-CIDR,224.0.0.0/4,DIRECT,no-resolve',
   'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
 
-  // Google Play 必须抢在直连列表前走代理
   'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__',
   'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,__MAIN_GROUP__',
   'DOMAIN,play.google.com,__MAIN_GROUP__',
   'DOMAIN,android.clients.google.com,__MAIN_GROUP__',
 ];
 
-function buildRuleProviders(enableAdblock) {
+const DNS_DIRECT_RULES = [
+  'DOMAIN-SUFFIX,doh.pub,DIRECT',
+  'DOMAIN-SUFFIX,dns.alidns.com,DIRECT',
+  'DOMAIN-SUFFIX,dns.google,DIRECT',
+];
+
+function addRuleSetRefsFromText(text, nameSet) {
+  if (typeof text !== 'string') return;
+
+  const ruleLine = text.match(/^\s*RULE-SET\s*,\s*([^,\s]+)\s*,/i);
+  if (ruleLine) nameSet.add(ruleLine[1]);
+
+  const re = /rule-set:([^\s'",\]]+)/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) nameSet.add(m[1]);
+}
+
+function collectRuleSetNamesDeep(value, nameSet) {
+  if (typeof value === 'string') {
+    addRuleSetRefsFromText(value, nameSet);
+  } else if (Array.isArray(value)) {
+    value.forEach((item) => collectRuleSetNamesDeep(item, nameSet));
+  } else if (value && typeof value === 'object') {
+    Object.values(value).forEach((item) => collectRuleSetNamesDeep(item, nameSet));
+  }
+}
+
+function collectReferencedRuleSetNames(rules, dnsConfig) {
+  const nameSet = new Set();
+  collectRuleSetNamesDeep(rules, nameSet);
+  collectRuleSetNamesDeep(dnsConfig, nameSet);
+  return nameSet;
+}
+
+function buildRuleProviders(enableAdblock, referencedNames) {
   const providers = {};
+  let skipped = 0;
 
   Object.keys(RULE_PROVIDER_GROUPS).forEach((category) => {
     if (category === ADBLOCK_CATEGORY && !enableAdblock) return;
 
     RULE_PROVIDER_GROUPS[category].forEach((entry) => {
+      if (referencedNames && !referencedNames.has(entry.name)) {
+        skipped += 1;
+        return;
+      }
+
       const { name, url, path, behavior, format, interval } = entry;
       const fmt = format || 'yaml';
       const ext = fmt === 'text' ? 'list' : fmt === 'mrs' ? 'mrs' : 'yaml';
 
       providers[name] = {
         type: 'http',
-        // [Bug1] text 格式默认按纯域名列表解析（domain）；yaml 仍用 classical。
-        //        显式声明 behavior（如 classical / ipcidr）的条目优先。
         behavior: behavior || (fmt === 'text' ? 'domain' : 'classical'),
         format: fmt,
         url,
@@ -949,44 +885,49 @@ function buildRuleProviders(enableAdblock) {
     });
   });
 
+  if (skipped > 0) {
+    console.log(`[代理脚本] 跳过 ${skipped} 个未被 rules/dns 引用的规则集`);
+  }
+
   return providers;
 }
 
-function buildProxyRules(mainGroup) {
+function buildProxyRules(mainGroup, enableAdblock) {
   const rules = FIXED_RULES_HEAD.map((line) =>
     line.replace(/__MAIN_GROUP__/g, mainGroup)
   );
 
-  // DNS 除外：DNS 服务器域名 / 地址直接直连，不走代理分流
-  rules.push(
-    'DOMAIN-SUFFIX,doh.pub,DIRECT',
-    'DOMAIN-SUFFIX,dns.alidns.com,DIRECT',
-    'DOMAIN-SUFFIX,dns.google,DIRECT',
-    'IP-CIDR,1.1.1.1/32,DIRECT,no-resolve',
-    'IP-CIDR,8.8.8.8/32,DIRECT,no-resolve',
-    'IP-CIDR,8.8.4.4/32,DIRECT,no-resolve',
-    'IP-CIDR,223.5.5.5/32,DIRECT,no-resolve',
-    'IP-CIDR,119.29.29.29/32,DIRECT,no-resolve',
-    'IP-CIDR,114.114.114.114/32,DIRECT,no-resolve'
+  if (enableAdblock) {
+    RULE_PROVIDER_GROUPS[ADBLOCK_CATEGORY].forEach((p) => {
+      rules.push(`RULE-SET,${p.name},${ADBLOCK_GROUP_NAME}`);
+    });
+  }
+
+  if (ENABLE_DNS_DIRECT_RULES) {
+    rules.push(...DNS_DIRECT_RULES);
+  }
+
+  const definedDirectNames = RULE_PROVIDER_GROUPS[DIRECT_CATEGORY].map(
+    (p) => p.name
   );
 
-  // 内网域名直连
-  rules.push('RULE-SET,localareanetwork_2,DIRECT');
+  ENABLED_DIRECT_SETS.forEach((name) => {
+    if (!definedDirectNames.includes(name)) {
+      console.warn(
+        `[代理脚本] 直连规则集 "${name}" 不存在于 RULE_PROVIDER_GROUPS，已跳过`
+      );
+      return;
+    }
+    rules.push(`RULE-SET,${name},DIRECT`);
+  });
 
-  // 中国域名直连
-  rules.push('RULE-SET,direct_36,DIRECT');
-  rules.push('RULE-SET,chinamedia_31,DIRECT');
-  rules.push('RULE-SET,bilibili_30,DIRECT');
-  rules.push('RULE-SET,bilibilihmt_29,DIRECT');
-  rules.push('RULE-SET,steamcn_8,DIRECT');
+  if (ENABLE_PROXY_RULESETS) {
+    RULE_PROVIDER_GROUPS[PROXY_CATEGORY].forEach((p) => {
+      rules.push(`RULE-SET,${p.name},${mainGroup}`);
+    });
+  }
 
-  // 中国公司 IP 直连
-  rules.push('RULE-SET,chinacompanyip_38,DIRECT');
-
-  // 中国 IP 直连
   rules.push('GEOIP,CN,DIRECT');
-
-  // 规则集里没匹配到的域名，全部走漏网之鱼分组（默认选中主组，即代理）
   rules.push(`MATCH,${FINAL_GROUP_NAME}`);
 
   return rules;
