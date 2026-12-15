@@ -27,9 +27,9 @@
  * [清理] 移除 geolocation-!cn 规则集（源地址不可用），
  *        国外域名兜底改由 GEOIP,CN,DIRECT + MATCH,🐟 漏网之鱼 承担
  * [修复] DNS 不再走代理节点
- *        nameserver 全部走 DIRECT（国内 DoH / 国内 UDP），
- *        default-nameserver、proxy-server-nameserver 使用纯 IP 直连，
- *        避免 DNS 依赖 url-test 代理组造成自举与 context canceled 刷屏。
+ *        nameserver 去掉 #${mainGroup}，地址保持 1.1.1.1 /
+ *        https://dns.google/dns-query 不变，默认本机直连；
+ *        其余 DNS 配置保持原样。
  * ───────────────────────────────────────────────────────────
  */
 
@@ -635,24 +635,21 @@ function main(config) {
       'ntp.*.com',
       '+.market.xiaomi.com',
     ],
-    // 纯 IP，用于引导解析 nameserver 中出现的域名（如 doh.pub / dns.alidns.com）
     'default-nameserver': [
-      '223.5.5.5',
-      '119.29.29.29',
-      '114.114.114.114',
-    ],
-    // 解析机场服务器域名，纯 IP 直连，禁止依赖代理
-    'proxy-server-nameserver': [
-      '223.5.5.5#DIRECT',
-      '119.29.29.29#DIRECT',
       '114.114.114.114#DIRECT',
+      'tls://223.5.5.5#DIRECT',
+      'https://1.12.12.12/dns-query#DIRECT',
     ],
-    // [修复] DNS 不再走代理节点：全部直连国内 DoH / 国内 UDP
-    nameserver: [
+    'proxy-server-nameserver': [
+      '114.114.114.114#DIRECT',
+      'tls://223.5.5.5#DIRECT',
       'https://doh.pub/dns-query#DIRECT',
-      'https://dns.alidns.com/dns-query#DIRECT',
-      '223.5.5.5#DIRECT',
-      '119.29.29.29#DIRECT',
+    ],
+    // [修复] 去掉 #${mainGroup}：DNS 地址保持不变，但不再经代理节点请求，
+    //        nameserver 不带代理后缀时 Mihomo 默认走本机直连。
+    nameserver: [
+      '1.1.1.1',
+      'https://dns.google/dns-query',
     ],
     'nameserver-policy': {
       'rule-set:localareanetwork_2': 'system',
