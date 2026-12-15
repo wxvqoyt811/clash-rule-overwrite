@@ -33,9 +33,9 @@
 // 自动测速统一配置（所有自动测速组共用，直接改本文件，不在 App 显示）
 // ============================================================
 const TEST_URL = 'http://www.gstatic.com/generate_204'; // 测速链接
-const TEST_TIMEOUT = 5000;   // 测速超时（毫秒）
+const TEST_TIMEOUT = 2000;   // 测速超时（毫秒）
 const TEST_INTERVAL = 7200;  // 测速间隔（秒）
-const TEST_TOLERANCE = 100;  // 延迟容差（毫秒）：新节点需快出该值才会被切换，避免频繁换 IP
+const TEST_TOLERANCE = 0;  // 延迟容差（毫秒）：新节点需快出该值才会被切换，避免频繁换 IP
 
 // ⚡ 自动选择 的倍率过滤（只在脚本里改，App 里不显示）
 const AUTO_SELECT_RATIO_FILTER = {
