@@ -1,35 +1,41 @@
 /**
- * Clash / Mihomo 订阅覆写脚本（修复版）
+ * Clash / Mihomo 订阅覆写脚本（全规则集版）
  *
- * 修复要点：
- *  1. 规则集 behavior 默认改为 classical（原默认 domain 会让所有 .list 规则集失效）
- *  2. 移除 nameserver-policy 中的 '*'，避免遮蔽 rule-set 策略、nameserver 与 direct-nameserver
- *  3. 新增节点重名 / 保留名 / 组名冲突校验，并安全处理仅含 proxy-providers 的订阅
- *  4. TEST_INTERVAL 7200 -> 300；TEST_TOLERANCE 保持 0（测速完成即切换）
- *  5. 补齐 IPv6 内网/保留段直连规则
- *  6. extractRatio 增加 token 边界，避免 Max2 / TX3 之类误判倍率
- *  7. 信息节点默认过滤；故障转移默认套用倍率过滤，避免选中高倍率节点
- *  8. dns 改为合并式覆写，保留订阅原有的 listen 等字段；去除 FALLBACK 组名前导空格
+ * 分流逻辑：
+ *   内网/保留段           -> DIRECT
+ *   广告拦截规则集        -> 🚫 广告拦截
+ *   大陆域名/大陆IP规则集 -> DIRECT
+ *   海外域名/海外IP规则集 -> 🚀 节点选择
+ *   GEOIP,CN              -> DIRECT
+ *   其余未命中            -> 🐟 漏网之鱼
+ *
+ * 相对上一版的改动：
+ *   1. ENABLE_PROXY_RULESETS = true，海外规则集全部启用
+ *   2. ENABLE_DNS_DIRECT_RULES = true，DNS 域名直连，避免解析环路
+ *   3. ENABLED_DIRECT_SETS 补回 unban_3 / cfnat_1，直连规则集全开
  */
 
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
-const TEST_INTERVAL = 300; // 原 7200，故障后最长 2 小时才切换
-const TEST_TOLERANCE = 0;  // 保持 0：测速完成后立即切换，不需要容差
+const TEST_INTERVAL = 300;
+const TEST_TOLERANCE = 0;
 
 const AUTO_SELECT_RATIO_FILTER = {
   enable: true,
   maxRatio: 2,
 };
 
-// ⚡ 自动选择与 故障转移 是否共用同一份倍率过滤结果（排除高倍率节点）
 const FALLBACK_USES_RATIO_FILTER = true;
 
-const ENABLE_PROXY_RULESETS = false;
-const ENABLE_DNS_DIRECT_RULES = false;
+// ✅ 启用全部规则集
+const ENABLE_PROXY_RULESETS = true;
+const ENABLE_DNS_DIRECT_RULES = true;
 
+// ✅ 直连规则集全开（含原先注释掉的 unban_3 / cfnat_1）
 const ENABLED_DIRECT_SETS = [
   'localareanetwork_2',
+  'unban_3',
+  'cfnat_1',
   'direct_36',
   'chinamedia_31',
   'bilibili_30',
@@ -37,8 +43,6 @@ const ENABLED_DIRECT_SETS = [
   'steamcn_8',
   'chinacompanyip_38',
   'download_39',
-  // 'unban_3',
-  // 'cfnat_1',
 ];
 
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
@@ -49,7 +53,7 @@ const FINAL_GROUP_NAME = '🐟 漏网之鱼';
 const RATIO_GROUP_NAME = '📊 节点倍率';
 const NO_RATIO_GROUP_NAME = '无标识 x1';
 const AUTO_GROUP_NAME = '⚡ 自动选择';
-const FALLBACK_GROUP_NAME = '故障转移'; // 去掉了原前导空格（原先为 ' 故障转移'，引用时极易失配）
+const FALLBACK_GROUP_NAME = '故障转移';
 
 const SEPARATOR_GROUP_NAME = '——倍率——';
 const SEPARATOR_GROUP_NAME_2 = '——国家——';
@@ -62,7 +66,7 @@ const ruleOptionsEnable = {
 
   广告拦截: true,
 
-  过滤信息节点: false, // 默认过滤「剩余流量/套餐到期」等假节点
+  过滤信息节点: false,
 
   节点倍率动态分组: true,
   倍率分组自动测速: true,
@@ -79,7 +83,6 @@ const AUTO_SELECT_MAX_RATIO =
 
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
 
-// 节点名不能与内置出站同名，否则会遮蔽内置策略或产生自引用 loop
 const RESERVED_PROXY_NAMES = new Set([
   'DIRECT',
   'REJECT',
@@ -101,19 +104,16 @@ function extractRatio(name) {
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/．/g, '.');
 
-  // x0.5 / ×2 / *1.5 —— 要求倍率符号是独立 token，避免 Max2、Box10 被误判
   let m = normalized.match(
     /(?:^|[^A-Za-z0-9])(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/
   );
   if (m) return m[1];
 
-  // 0.5x / 2× —— 同上加边界，且前缀不允许是点，避免截取 1.5x 的 .5
   m = normalized.match(
     /(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:[xX×*Ｘｘ])(?![A-Za-z0-9])/
   );
   if (m) return m[1];
 
-  // 1.5倍
   m = normalized.match(/(\d+(?:\.\d+)?)\s*倍/);
   if (m) return m[1];
 
@@ -292,7 +292,6 @@ function main(config) {
       : {}
   );
 
-  // 订阅只提供 proxy-providers：静态 proxies 为空，若继续覆写会让所有节点从分组中消失
   if (rawProxies.length === 0 && providerNames.length > 0) {
     console.warn(
       '[代理脚本] 订阅仅包含 proxy-providers（无 proxies 列表），本脚本无法安全改写分组，已跳过改写'
@@ -309,10 +308,8 @@ function main(config) {
     ? validProxies.filter((proxy) => !INFO_PROXY_REGEX.test(proxy.name))
     : validProxies;
 
-  // 重名 / 保留名去重
   const deduped = dedupeProxies(infoFiltered);
 
-  // 剔除与即将创建的策略组同名的节点（会造成名称遮蔽 / loop）
   const reservedGroupNames = new Set([
     MAIN_GROUP_NAME,
     ADBLOCK_GROUP_NAME,
@@ -567,7 +564,6 @@ function main(config) {
 
   config['proxy-groups'] = groups;
 
-  // 按“实际创建出来的组”计算客户端可选项，避免每次调用残留旧状态
   const createdGroupNames = new Set(groups.map((group) => group.name));
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
     (key) => createdGroupNames.has(key)
@@ -586,7 +582,7 @@ function main(config) {
     'dns.google': ['8.8.8.8', '8.8.4.4'],
   };
 
-  // ---------------- DNS：合并式覆写，保留订阅原有的 listen 等字段 ----------------
+  // ---------------- DNS：合并式覆写 ----------------
   const prevDns =
     config.dns && typeof config.dns === 'object' ? config.dns : {};
   const prevFakeIpFilter = Array.isArray(prevDns['fake-ip-filter'])
@@ -616,7 +612,6 @@ function main(config) {
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/15',
     'fake-ip-range6': '2001:2::1/48',
-    // nameserver 走规则引擎（需 proxy-server-nameserver 非空），避免海外 DoH 直连被墙
     'respect-rules': true,
     'fake-ip-filter': Array.from(new Set([...prevFakeIpFilter, ...ourFakeIpFilter])),
     'default-nameserver': [
@@ -633,7 +628,6 @@ function main(config) {
       'https://1.1.1.1/dns-query',
     ],
     'nameserver-policy': {
-      // 注意：绝不能写 '*'，否则会把下面的 rule-set 策略、nameserver 与 direct-nameserver 全部遮蔽
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
       'rule-set:chinamedia_31': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
@@ -643,7 +637,6 @@ function main(config) {
     'direct-nameserver-follow-policy': true,
   };
 
-  // 剔除 DNS 中引用了未定义 rule-set 的条目，避免 mihomo 报 rule set not found
   sanitizeDnsRuleSetRefs(config.dns);
 
   const referencedRuleSets = collectReferencedRuleSetNames(config.rules, config.dns);
@@ -905,7 +898,7 @@ function collectRuleSetNamesDeep(value, nameSet, seen = new WeakSet()) {
     return;
   }
   if (Array.isArray(value)) {
-    if (seen.has(value)) return; // 防循环引用导致栈溢出
+    if (seen.has(value)) return;
     seen.add(value);
     value.forEach((item) => collectRuleSetNamesDeep(item, nameSet, seen));
     return;
@@ -926,7 +919,6 @@ function collectReferencedRuleSetNames(rules, dnsConfig) {
   return nameSet;
 }
 
-// 删除 DNS 中引用了未定义 rule-set 的条目，避免 mihomo 启动报 rule set not found
 function sanitizeDnsRuleSetRefs(dnsConfig) {
   if (!dnsConfig || typeof dnsConfig !== 'object') return;
 
@@ -942,7 +934,6 @@ function sanitizeDnsRuleSetRefs(dnsConfig) {
     }
   };
 
-  // fake-ip-filter
   if (Array.isArray(dnsConfig['fake-ip-filter'])) {
     dnsConfig['fake-ip-filter'] = dnsConfig['fake-ip-filter'].filter((item) => {
       checkRef(item);
@@ -950,7 +941,6 @@ function sanitizeDnsRuleSetRefs(dnsConfig) {
     });
   }
 
-  // nameserver-policy 的 key
   if (dnsConfig['nameserver-policy'] && typeof dnsConfig['nameserver-policy'] === 'object') {
     const policy = {};
     Object.keys(dnsConfig['nameserver-policy']).forEach((key) => {
@@ -980,9 +970,6 @@ function buildRuleProviders(enableAdblock, referencedNames) {
 
       providers[name] = {
         type: 'http',
-        // 关键修复：.list / .yaml 里的内容都是 classical 规则行（DOMAIN-SUFFIX,x / IP-CIDR,x,no-resolve），
-        // 原实现把 text 默认成 domain，会让所有规则集解析失败、形同虚设。
-        // 需要纯域名列表时在对应 entry 上显式写 behavior: 'domain'。
         behavior: behavior || 'classical',
         format: fmt,
         url,
@@ -1004,16 +991,19 @@ function buildProxyRules(mainGroup, enableAdblock) {
     line.replace(/__MAIN_GROUP__/g, mainGroup)
   );
 
+  // 1) 广告拦截（最先匹配）
   if (enableAdblock) {
     RULE_PROVIDER_GROUPS[ADBLOCK_CATEGORY].forEach((p) => {
       rules.push(`RULE-SET,${p.name},${ADBLOCK_GROUP_NAME}`);
     });
   }
 
+  // 2) DNS 域名直连
   if (ENABLE_DNS_DIRECT_RULES) {
     rules.push(...DNS_DIRECT_RULES);
   }
 
+  // 3) 大陆 / 直连规则集 -> DIRECT（必须早于代理规则集）
   const definedDirectNames = RULE_PROVIDER_GROUPS[DIRECT_CATEGORY].map(
     (p) => p.name
   );
@@ -1028,13 +1018,17 @@ function buildProxyRules(mainGroup, enableAdblock) {
     rules.push(`RULE-SET,${name},DIRECT`);
   });
 
+  // 4) 海外域名 / 海外 IP 规则集 -> 🚀 节点选择
   if (ENABLE_PROXY_RULESETS) {
     RULE_PROVIDER_GROUPS[PROXY_CATEGORY].forEach((p) => {
       rules.push(`RULE-SET,${p.name},${mainGroup}`);
     });
   }
 
+  // 5) 大陆 IP 兜底直连
   rules.push('GEOIP,CN,DIRECT');
+
+  // 6) 其余全部落入 🐟 漏网之鱼（该组第一项为 🚀 节点选择）
   rules.push(`MATCH,${FINAL_GROUP_NAME}`);
 
   return rules;
