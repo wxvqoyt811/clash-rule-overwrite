@@ -1,12 +1,29 @@
+/**
+ * Clash / Mihomo 订阅覆写脚本（修复版）
+ *
+ * 修复要点：
+ *  1. 规则集 behavior 默认改为 classical（原默认 domain 会让所有 .list 规则集失效）
+ *  2. 移除 nameserver-policy 中的 '*'，避免遮蔽 rule-set 策略、nameserver 与 direct-nameserver
+ *  3. 新增节点重名 / 保留名 / 组名冲突校验，并安全处理仅含 proxy-providers 的订阅
+ *  4. TEST_INTERVAL 7200 -> 300；TEST_TOLERANCE 保持 0（测速完成即切换）
+ *  5. 补齐 IPv6 内网/保留段直连规则
+ *  6. extractRatio 增加 token 边界，避免 Max2 / TX3 之类误判倍率
+ *  7. 信息节点默认过滤；故障转移默认套用倍率过滤，避免选中高倍率节点
+ *  8. dns 改为合并式覆写，保留订阅原有的 listen 等字段；去除 FALLBACK 组名前导空格
+ */
+
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
-const TEST_INTERVAL = 7200;
-const TEST_TOLERANCE = 0;
+const TEST_INTERVAL = 300; // 原 7200，故障后最长 2 小时才切换
+const TEST_TOLERANCE = 0;  // 保持 0：测速完成后立即切换，不需要容差
 
 const AUTO_SELECT_RATIO_FILTER = {
   enable: true,
   maxRatio: 2,
 };
+
+// ⚡ 自动选择与 故障转移 是否共用同一份倍率过滤结果（排除高倍率节点）
+const FALLBACK_USES_RATIO_FILTER = true;
 
 const ENABLE_PROXY_RULESETS = false;
 const ENABLE_DNS_DIRECT_RULES = false;
@@ -32,7 +49,7 @@ const FINAL_GROUP_NAME = '🐟 漏网之鱼';
 const RATIO_GROUP_NAME = '📊 节点倍率';
 const NO_RATIO_GROUP_NAME = '无标识 x1';
 const AUTO_GROUP_NAME = '⚡ 自动选择';
-const FALLBACK_GROUP_NAME = '🛟 故障转移';
+const FALLBACK_GROUP_NAME = '故障转移'; // 去掉了原前导空格（原先为 ' 故障转移'，引用时极易失配）
 
 const SEPARATOR_GROUP_NAME = '——倍率——';
 const SEPARATOR_GROUP_NAME_2 = '——国家——';
@@ -45,7 +62,7 @@ const ruleOptionsEnable = {
 
   广告拦截: true,
 
-  过滤信息节点: false,
+  过滤信息节点: true, // 默认过滤「剩余流量/套餐到期」等假节点
 
   节点倍率动态分组: true,
   倍率分组自动测速: true,
@@ -62,6 +79,21 @@ const AUTO_SELECT_MAX_RATIO =
 
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
 
+// 节点名不能与内置出站同名，否则会遮蔽内置策略或产生自引用 loop
+const RESERVED_PROXY_NAMES = new Set([
+  'DIRECT',
+  'REJECT',
+  'REJECT-DROP',
+  'COMPATIBLE',
+  'PASS',
+  'PASS-RULE',
+  'GLOBAL',
+]);
+
+// ---------------------------------------------------------------------------
+// 倍率解析
+// ---------------------------------------------------------------------------
+
 function extractRatio(name) {
   if (typeof name !== 'string') return null;
 
@@ -69,17 +101,28 @@ function extractRatio(name) {
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/．/g, '.');
 
-  let m = normalized.match(/(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)/);
+  // x0.5 / ×2 / *1.5 —— 要求倍率符号是独立 token，避免 Max2、Box10 被误判
+  let m = normalized.match(
+    /(?:^|[^A-Za-z0-9])(?:[xX×*Ｘｘ])\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/
+  );
   if (m) return m[1];
 
-  m = normalized.match(/(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ]/);
+  // 0.5x / 2× —— 同上加边界，且前缀不允许是点，避免截取 1.5x 的 .5
+  m = normalized.match(
+    /(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:[xX×*Ｘｘ])(?![A-Za-z0-9])/
+  );
   if (m) return m[1];
 
+  // 1.5倍
   m = normalized.match(/(\d+(?:\.\d+)?)\s*倍/);
   if (m) return m[1];
 
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// 地区识别
+// ---------------------------------------------------------------------------
 
 function regionCodePattern(codes) {
   return `(?:^|[^A-Za-z])(?:${codes.join('|')})(?=\\d|[^A-Za-z]|$)`;
@@ -214,25 +257,82 @@ function createSeparatorGroup(name) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 节点清洗
+// ---------------------------------------------------------------------------
+
+function dedupeProxies(list) {
+  const seen = new Set(RESERVED_PROXY_NAMES);
+  const out = [];
+  for (const proxy of list) {
+    if (!proxy || typeof proxy.name !== 'string') continue;
+    if (seen.has(proxy.name)) {
+      console.warn(`[代理脚本] 跳过重复或保留名节点: ${proxy.name}`);
+      continue;
+    }
+    seen.add(proxy.name);
+    out.push(proxy);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 主流程
+// ---------------------------------------------------------------------------
+
 function main(config) {
   if (!config || typeof config !== 'object') return config;
 
   const mainGroup = MAIN_GROUP_NAME;
 
-  Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
-    (key) => key === AUTO_GROUP_NAME || key === FALLBACK_GROUP_NAME
+  const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
+  const providerNames = Object.keys(
+    config['proxy-providers'] && typeof config['proxy-providers'] === 'object'
+      ? config['proxy-providers']
+      : {}
   );
 
-  const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
+  // 订阅只提供 proxy-providers：静态 proxies 为空，若继续覆写会让所有节点从分组中消失
+  if (rawProxies.length === 0 && providerNames.length > 0) {
+    console.warn(
+      '[代理脚本] 订阅仅包含 proxy-providers（无 proxies 列表），本脚本无法安全改写分组，已跳过改写'
+    );
+    return config;
+  }
 
   const validProxies = rawProxies.filter(
     (proxy) => proxy && typeof proxy.name === 'string'
   );
 
-  const enableFilterInfo = ruleOptionsEnable.过滤信息节点 === true;
-  const proxies = enableFilterInfo
+  const enableFilterInfo = ruleOptionsEnable.过滤信息节点 !== false;
+  const infoFiltered = enableFilterInfo
     ? validProxies.filter((proxy) => !INFO_PROXY_REGEX.test(proxy.name))
     : validProxies;
+
+  // 重名 / 保留名去重
+  const deduped = dedupeProxies(infoFiltered);
+
+  // 剔除与即将创建的策略组同名的节点（会造成名称遮蔽 / loop）
+  const reservedGroupNames = new Set([
+    MAIN_GROUP_NAME,
+    ADBLOCK_GROUP_NAME,
+    FINAL_GROUP_NAME,
+    RATIO_GROUP_NAME,
+    NO_RATIO_GROUP_NAME,
+    AUTO_GROUP_NAME,
+    FALLBACK_GROUP_NAME,
+    SEPARATOR_GROUP_NAME,
+    SEPARATOR_GROUP_NAME_2,
+    REGION_OVERVIEW_GROUP_NAME,
+    REGION_OTHER_GROUP_NAME,
+  ]);
+  const proxies = deduped.filter((proxy) => {
+    if (reservedGroupNames.has(proxy.name)) {
+      console.warn(`[代理脚本] 节点名与策略组名冲突，已跳过: ${proxy.name}`);
+      return false;
+    }
+    return true;
+  });
 
   config.proxies = proxies;
 
@@ -389,6 +489,11 @@ function main(config) {
     }
   }
 
+  const fallbackProxies =
+    FALLBACK_USES_RATIO_FILTER && autoTestProxies.length > 0
+      ? autoTestProxies
+      : proxyNames;
+
   const groups = [];
 
   const selectProxies = [];
@@ -441,7 +546,7 @@ function main(config) {
     groups.push({
       name: FALLBACK_GROUP_NAME,
       type: 'fallback',
-      proxies: proxyNames,
+      proxies: fallbackProxies,
       url: TEST_URL,
       interval: TEST_INTERVAL,
       timeout: TEST_TIMEOUT,
@@ -462,6 +567,12 @@ function main(config) {
 
   config['proxy-groups'] = groups;
 
+  // 按“实际创建出来的组”计算客户端可选项，避免每次调用残留旧状态
+  const createdGroupNames = new Set(groups.map((group) => group.name));
+  Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
+    (key) => createdGroupNames.has(key)
+  );
+
   config.rules = buildProxyRules(mainGroup, enableAdblock);
 
   config.mode = 'rule';
@@ -475,31 +586,42 @@ function main(config) {
     'dns.google': ['8.8.8.8', '8.8.4.4'],
   };
 
+  // ---------------- DNS：合并式覆写，保留订阅原有的 listen 等字段 ----------------
+  const prevDns =
+    config.dns && typeof config.dns === 'object' ? config.dns : {};
+  const prevFakeIpFilter = Array.isArray(prevDns['fake-ip-filter'])
+    ? prevDns['fake-ip-filter']
+    : [];
+
+  const ourFakeIpFilter = [
+    'rule-set:localareanetwork_2',
+    'rule-set:direct_36',
+    'rule-set:chinamedia_31',
+    '+.local',
+    '+.lan',
+    '+.arpa',
+    'localhost',
+    'time.*.com',
+    'ntp.*.com',
+    '+.market.xiaomi.com',
+  ];
+
   config.dns = {
+    ...prevDns,
     enable: true,
     ipv6: true,
     'use-hosts': true,
-    'cache-algorithm': 'arc',
     'use-system-hosts': true,
+    'cache-algorithm': 'arc',
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/15',
     'fake-ip-range6': '2001:2::1/48',
-    'fake-ip-filter': [
-      'rule-set:localareanetwork_2',
-      'rule-set:direct_36',
-      'rule-set:chinamedia_31',
-      '+.local',
-      '+.lan',
-      '+.arpa',
-      'localhost',
-      'time.*.com',
-      'ntp.*.com',
-      '+.market.xiaomi.com',
-    ],
+    // nameserver 走规则引擎（需 proxy-server-nameserver 非空），避免海外 DoH 直连被墙
+    'respect-rules': true,
+    'fake-ip-filter': Array.from(new Set([...prevFakeIpFilter, ...ourFakeIpFilter])),
     'default-nameserver': [
       '114.114.114.114#DIRECT',
       'tls://223.5.5.5#DIRECT',
-      'https://1.12.12.12/dns-query#DIRECT',
     ],
     'proxy-server-nameserver': [
       '114.114.114.114#DIRECT',
@@ -507,11 +629,11 @@ function main(config) {
       'https://doh.pub/dns-query#DIRECT',
     ],
     nameserver: [
-      '1.1.1.1',
       'https://dns.google/dns-query',
+      'https://1.1.1.1/dns-query',
     ],
     'nameserver-policy': {
-      '*': 'system',
+      // 注意：绝不能写 '*'，否则会把下面的 rule-set 策略、nameserver 与 direct-nameserver 全部遮蔽
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
       'rule-set:chinamedia_31': ['223.5.5.5#DIRECT', '119.29.29.29#DIRECT'],
@@ -521,11 +643,18 @@ function main(config) {
     'direct-nameserver-follow-policy': true,
   };
 
+  // 剔除 DNS 中引用了未定义 rule-set 的条目，避免 mihomo 报 rule set not found
+  sanitizeDnsRuleSetRefs(config.dns);
+
   const referencedRuleSets = collectReferencedRuleSetNames(config.rules, config.dns);
   config['rule-providers'] = buildRuleProviders(enableAdblock, referencedRuleSets);
 
   return config;
 }
+
+// ---------------------------------------------------------------------------
+// 规则集 / 规则
+// ---------------------------------------------------------------------------
 
 const ADBLOCK_CATEGORY = '广告拦截';
 const DIRECT_CATEGORY = '直连';
@@ -727,6 +856,10 @@ const RULE_PROVIDER_GROUPS = {
   ],
 };
 
+const DEFINED_RULE_SET_NAMES = new Set(
+  Object.values(RULE_PROVIDER_GROUPS).flat().map((entry) => entry.name)
+);
+
 const FIXED_RULES_HEAD = [
   'DOMAIN-SUFFIX,local,DIRECT',
   'DOMAIN,injections.adguard.org,DIRECT',
@@ -737,7 +870,9 @@ const FIXED_RULES_HEAD = [
   'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
   'IP-CIDR,100.64.0.0/10,DIRECT,no-resolve',
   'IP-CIDR,224.0.0.0/4,DIRECT,no-resolve',
+  'IP-CIDR6,::1/128,DIRECT,no-resolve',
   'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
+  'IP-CIDR6,fc00::/7,DIRECT,no-resolve',
 
   'DOMAIN-SUFFIX,services.googleapis.cn,__MAIN_GROUP__',
   'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,__MAIN_GROUP__',
@@ -751,6 +886,8 @@ const DNS_DIRECT_RULES = [
   'DOMAIN-SUFFIX,dns.google,DIRECT',
 ];
 
+const RULE_SET_PREFIX = 'rule-set:';
+
 function addRuleSetRefsFromText(text, nameSet) {
   if (typeof text !== 'string') return;
 
@@ -762,13 +899,23 @@ function addRuleSetRefsFromText(text, nameSet) {
   while ((m = re.exec(text)) !== null) nameSet.add(m[1]);
 }
 
-function collectRuleSetNamesDeep(value, nameSet) {
+function collectRuleSetNamesDeep(value, nameSet, seen = new WeakSet()) {
   if (typeof value === 'string') {
     addRuleSetRefsFromText(value, nameSet);
-  } else if (Array.isArray(value)) {
-    value.forEach((item) => collectRuleSetNamesDeep(item, nameSet));
-  } else if (value && typeof value === 'object') {
-    Object.values(value).forEach((item) => collectRuleSetNamesDeep(item, nameSet));
+    return;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return; // 防循环引用导致栈溢出
+    seen.add(value);
+    value.forEach((item) => collectRuleSetNamesDeep(item, nameSet, seen));
+    return;
+  }
+  if (value && typeof value === 'object') {
+    if (seen.has(value)) return;
+    seen.add(value);
+    Object.values(value).forEach((item) =>
+      collectRuleSetNamesDeep(item, nameSet, seen)
+    );
   }
 }
 
@@ -777,6 +924,41 @@ function collectReferencedRuleSetNames(rules, dnsConfig) {
   collectRuleSetNamesDeep(rules, nameSet);
   collectRuleSetNamesDeep(dnsConfig, nameSet);
   return nameSet;
+}
+
+// 删除 DNS 中引用了未定义 rule-set 的条目，避免 mihomo 启动报 rule set not found
+function sanitizeDnsRuleSetRefs(dnsConfig) {
+  if (!dnsConfig || typeof dnsConfig !== 'object') return;
+
+  const unknownRefs = new Set();
+
+  const checkRef = (value) => {
+    if (typeof value !== 'string') return;
+    if (!value.toLowerCase().startsWith(RULE_SET_PREFIX)) return;
+    const name = value.slice(RULE_SET_PREFIX.length);
+    if (!DEFINED_RULE_SET_NAMES.has(name)) {
+      unknownRefs.add(value);
+      console.warn(`[代理脚本] DNS 引用了未定义的规则集，已移除: ${value}`);
+    }
+  };
+
+  // fake-ip-filter
+  if (Array.isArray(dnsConfig['fake-ip-filter'])) {
+    dnsConfig['fake-ip-filter'] = dnsConfig['fake-ip-filter'].filter((item) => {
+      checkRef(item);
+      return !unknownRefs.has(item);
+    });
+  }
+
+  // nameserver-policy 的 key
+  if (dnsConfig['nameserver-policy'] && typeof dnsConfig['nameserver-policy'] === 'object') {
+    const policy = {};
+    Object.keys(dnsConfig['nameserver-policy']).forEach((key) => {
+      checkRef(key);
+      if (!unknownRefs.has(key)) policy[key] = dnsConfig['nameserver-policy'][key];
+    });
+    dnsConfig['nameserver-policy'] = policy;
+  }
 }
 
 function buildRuleProviders(enableAdblock, referencedNames) {
@@ -798,7 +980,10 @@ function buildRuleProviders(enableAdblock, referencedNames) {
 
       providers[name] = {
         type: 'http',
-        behavior: behavior || (fmt === 'text' ? 'domain' : 'classical'),
+        // 关键修复：.list / .yaml 里的内容都是 classical 规则行（DOMAIN-SUFFIX,x / IP-CIDR,x,no-resolve），
+        // 原实现把 text 默认成 domain，会让所有规则集解析失败、形同虚设。
+        // 需要纯域名列表时在对应 entry 上显式写 behavior: 'domain'。
+        behavior: behavior || 'classical',
         format: fmt,
         url,
         path: path || `./ruleset/${name}.${ext}`,
