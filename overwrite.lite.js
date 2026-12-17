@@ -12,7 +12,7 @@ const DIRECT_SET = 'manual_direct';
 
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
-const TEST_INTERVAL = 300;   // 故障后最长 5 分钟切换
+const TEST_INTERVAL = 7200;   // 故障后最长 5 分钟切换
 const TEST_TOLERANCE = 0;    // 测速完成即切换
 
 const AUTO_SELECT_RATIO_FILTER = { enable: true, maxRatio: 2 };
