@@ -1,0 +1,4 @@
+# 文件名：direct-domains.txt（仓库根目录，UTF-8 无 BOM）
+# 每行一个，+. 等价于 DOMAIN-SUFFIX：匹配 google.com 和 www.google.com 等所有子域名
++.wandoujia.com
++.Deepseek.com
