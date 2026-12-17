@@ -1,11 +1,15 @@
 /**
  * Clash / Mihomo 订阅覆写脚本（精简版，功能与全量版一致）
  *
- * 分流：内网/保留段 -> DIRECT；广告 -> 🚫 广告拦截；大陆域名/IP -> DIRECT；
- *       海外域名/IP -> 🚀 节点选择；GEOIP,CN -> DIRECT；其余 -> 🐟 漏网之鱼
+ * 分流：手动直连域名规则集 -> DIRECT；内网/保留段 -> DIRECT；广告 -> 🚫 广告拦截；
+ *       大陆域名/IP -> DIRECT；海外域名/IP -> 🚀 节点选择；GEOIP,CN -> DIRECT；其余 -> 🐟 漏网之鱼
  */
 
 /* ==================== 配置区 ==================== */
+// 手动直连域名：外部 TXT 规则集（一行一个域名，推荐写 +.google.com，内核下载后置顶直连）
+const DIRECT_TXT = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt';
+const DIRECT_SET = 'manual_direct';
+
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
 const TEST_INTERVAL = 300;   // 故障后最长 5 分钟切换
@@ -250,12 +254,15 @@ function buildRuleProviders(enableAdblock, referenced) {
       interval: 86400,
     };
   });
+  // 手动直连域名规则集：外部 TXT（behavior: domain + format: text）
+  out[DIRECT_SET] = { type: 'http', behavior: 'domain', format: 'text', url: DIRECT_TXT, path: `./ruleset/${DIRECT_SET}.txt`, interval: 86400 };
   if (skipped) console.log(`[代理脚本] 跳过 ${skipped} 个未被 rules/dns 引用的规则集`);
   return out;
 }
 
 function buildProxyRules(mainGroup, enableAdblock) {
-  const rules = FIXED_RULES_HEAD.map((l) => l.replace(/__MAIN__/g, mainGroup));
+  // 0) 手动直连域名规则集 -> DIRECT（最高优先级，排在最前面）
+  const rules = [`RULE-SET,${DIRECT_SET},DIRECT`, ...FIXED_RULES_HEAD.map((l) => l.replace(/__MAIN__/g, mainGroup))];
 
   // 1) 广告拦截（最先匹配）
   if (enableAdblock) namesOfCat(CAT.AD).forEach((n) => rules.push(`RULE-SET,${n},${G.AD}`));
