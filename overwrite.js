@@ -8,7 +8,7 @@ const MANUAL_DIRECT = {
 
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
-const TEST_INTERVAL = 300;
+const TEST_INTERVAL = 7200;
 const TEST_TOLERANCE = 0;
 
 const AUTO_SELECT_RATIO_FILTER = {
