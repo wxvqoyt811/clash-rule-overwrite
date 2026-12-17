@@ -1,19 +1,10 @@
-/**
- * Clash / Mihomo 订阅覆写脚本（全规则集版）
- *
- * 分流逻辑：
- *   内网/保留段           -> DIRECT
- *   广告拦截规则集        -> 🚫 广告拦截
- *   大陆域名/大陆IP规则集 -> DIRECT
- *   海外域名/海外IP规则集 -> 🚀 节点选择
- *   GEOIP,CN              -> DIRECT
- *   其余未命中            -> 🐟 漏网之鱼
- *
- * 相对上一版的改动：
- *   1. ENABLE_PROXY_RULESETS = true，海外规则集全部启用
- *   2. ENABLE_DNS_DIRECT_RULES = true，DNS 域名直连，避免解析环路
- *   3. ENABLED_DIRECT_SETS 补回 unban_3 / cfnat_1，直连规则集全开
- */
+const MANUAL_DIRECT = {
+  enable: true, // false = 关闭手动直连规则集
+  name: 'manual_direct', // 规则集名，避免与 direct_36 / unban_3 等重名
+  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt',
+  path: './ruleset/manual_direct.txt',
+  interval: 86400, // 更新间隔（秒），想更快生效可改 3600
+};
 
 const TEST_URL = 'http://www.gstatic.com/generate_204';
 const TEST_TIMEOUT = 2000;
@@ -979,6 +970,18 @@ function buildRuleProviders(enableAdblock, referencedNames) {
     });
   });
 
+  // 手动直连域名规则集（外部 TXT：behavior: domain + format: text）
+  if (MANUAL_DIRECT.enable) {
+    providers[MANUAL_DIRECT.name] = {
+      type: 'http',
+      behavior: 'domain',
+      format: 'text',
+      url: MANUAL_DIRECT.url,
+      path: MANUAL_DIRECT.path,
+      interval: MANUAL_DIRECT.interval,
+    };
+  }
+
   if (skipped > 0) {
     console.log(`[代理脚本] 跳过 ${skipped} 个未被 rules/dns 引用的规则集`);
   }
@@ -987,9 +990,16 @@ function buildRuleProviders(enableAdblock, referencedNames) {
 }
 
 function buildProxyRules(mainGroup, enableAdblock) {
-  const rules = FIXED_RULES_HEAD.map((line) =>
-    line.replace(/__MAIN_GROUP__/g, mainGroup)
-  );
+  // 0) 手动直连域名规则集 -> DIRECT（最高优先级，排在最前面）
+  const rules = [];
+  if (MANUAL_DIRECT.enable) {
+    rules.push(`RULE-SET,${MANUAL_DIRECT.name},DIRECT`);
+  }
+
+  // 内网 / 保留段 + Google 特殊规则
+  FIXED_RULES_HEAD.forEach((line) => {
+    rules.push(line.replace(/__MAIN_GROUP__/g, mainGroup));
+  });
 
   // 1) 广告拦截（最先匹配）
   if (enableAdblock) {
