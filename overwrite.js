@@ -17,7 +17,7 @@ const FALLBACK_USES_RATIO_FILTER = true;
 
 // 自动测速节点数量上限（开关在 ruleOptionsEnable.自动测速数量限制）
 // 开启限制时会从候选节点里【随机】抽取该数量
-const AUTO_SELECT_MAX_NODES_SETTING = 200;
+const AUTO_SELECT_MAX_NODES_SETTING = 10;
 
 // 是否启用“走代理”类规则集
 const ENABLE_PROXY_RULESETS = true;
@@ -42,7 +42,7 @@ const REGION_OTHER_GROUP_NAME = '🌐 其他'; // 识别不出地区的子组
 const ruleOptionsEnable = {
   [AUTO_GROUP_NAME]: true,      // 创建 ⚡ 自动选择 组
   [FALLBACK_GROUP_NAME]: false, // 创建 故障转移 组
-  自动测速数量限制: true,       // 随机抽取指定数量的节点测速（false = 测全部）
+  自动测速数量限制: false,       // 随机抽取指定数量的节点测速（false = 测全部）
   广告拦截: true,               // 启用广告拦截规则集
   过滤信息节点: false,          // 过滤剩余流量/套餐到期等假节点
   节点倍率动态分组: true,       // 按倍率拆子组
