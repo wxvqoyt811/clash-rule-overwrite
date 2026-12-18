@@ -2,3 +2,4 @@
 # 每行一个，+. 等价于 DOMAIN-SUFFIX：匹配 google.com 和 www.google.com 等所有子域名
 +.wandoujia.com
 +.Deepseek.com
++.itdog.cn
