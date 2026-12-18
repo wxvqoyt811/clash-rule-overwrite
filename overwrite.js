@@ -42,7 +42,7 @@ const REGION_OTHER_GROUP_NAME = '🌐 其他'; // 识别不出地区的子组
 const ruleOptionsEnable = {
   [AUTO_GROUP_NAME]: true,      // 创建 ⚡ 自动选择 组
   [FALLBACK_GROUP_NAME]: false, // 创建 故障转移 组
-  自动测速数量限制: false,       // 随机抽取指定数量的节点测速（false = 测全部）
+  自动测速数量限制: true,       // 随机抽取指定数量的节点测速（false = 测全部）
   广告拦截: true,               // 启用广告拦截规则集
   过滤信息节点: false,          // 过滤剩余流量/套餐到期等假节点
   节点倍率动态分组: true,       // 按倍率拆子组
@@ -282,7 +282,7 @@ function main(config) {
     }
   }
 
-  // 再按数量限制【随机】抽 N 个（不再按订阅顺序取前 N 个）
+  // 再按数量限制【随机】抽 N 个（不按订阅顺序取前 N 个）
   if (ruleOptionsEnable.自动测速数量限制 !== false && autoTestProxies.length > AUTO_SELECT_MAX_NODES) {
     const pool = autoTestProxies.slice();
     for (let i = pool.length - 1; i > 0; i--) {
@@ -344,49 +344,50 @@ function main(config) {
 
 /* ============================ 规则集清单（六扇门订阅.yaml） ============================ */
 // target: direct=DIRECT / proxy=🚀 节点选择 / reject=🚫 广告拦截
+// format: text=.list 纯文本 / yaml=.yaml 结构（已全部显式写出）
 const RULE_SET_LIST = [
-  { name: 'playstore_0',        target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list',        format: 'text' },
-  { name: 'cfnat_1',            target: 'direct', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list',            format: 'text' },
-  { name: 'localareanetwork_2', target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/LocalAreaNetwork.list',       format: 'text' },
-  { name: 'unban_3',            target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list',                  format: 'text' },
-  { name: 'banad_4',            target: 'reject', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list',                  format: 'text' },
-  { name: 'banprogramad_5',     target: 'reject', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list',           format: 'text' },
-  { name: 'googlefcm_6',        target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleFCM.yaml' },
-  { name: 'googlecn_7',         target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleCN.yaml' },
-  { name: 'steamcn_8',          target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/SteamCN.yaml' },
-  { name: 'bing_9',             target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bing.yaml' },
-  { name: 'onedrive_10',        target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OneDrive.yaml' },
-  { name: 'microsoft_11',       target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Microsoft.yaml' },
-  { name: 'apple_12',           target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Apple.yaml' },
-  { name: 'telegram_13',        target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Telegram.yaml' },
-  { name: 'openai_14',          target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OpenAi.yaml' },
-  { name: 'ai_15',              target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/ai.list',             format: 'text' },
-  { name: 'copilot_16',         target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Copilot.list',                    format: 'text' },
-  { name: 'githubcopilot_17',   target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/GithubCopilot.list',              format: 'text' },
-  { name: 'claude_18',          target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Claude.list',                     format: 'text' },
-  { name: 'cloudflarecidr_19',  target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list',             format: 'text' },
-  { name: 'neteasemusic_20',    target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/NetEaseMusic.yaml' },
-  { name: 'epic_21',            target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Epic.yaml' },
-  { name: 'origin_22',          target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Origin.yaml' },
-  { name: 'sony_23',            target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Sony.yaml' },
-  { name: 'steam_24',           target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Steam.yaml' },
-  { name: 'nintendo_25',        target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Nintendo.yaml' },
-  { name: 'youtube_26',         target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/YouTube.yaml' },
-  { name: 'netflix_27',         target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Netflix.yaml' },
-  { name: 'bahamut_28',         target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bahamut.yaml' },
-  { name: 'bilibilihmt_29',     target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/BilibiliHMT.yaml' },
-  { name: 'bilibili_30',        target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bilibili.yaml' },
-  { name: 'chinamedia_31',      target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaMedia.list',             format: 'text' },
-  { name: 'proxymedia_32',      target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyMedia.list',             format: 'text' },
-  { name: 'emby_33',            target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Emby.list',                       format: 'text' },
-  { name: 'proxygfwlist_34',    target: 'proxy',  url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ProxyGFWlist.yaml' },
-  { name: 'proxy_35',           target: 'proxy',  url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/proxy.list',               format: 'text' },
-  { name: 'direct_36',          target: 'direct', url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/direct.list',              format: 'text' },
-  { name: 'chinadomain_37',     target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaDomain.list',             format: 'text' },
-  { name: 'chinacompanyip_38',  target: 'direct', behavior: 'ipcidr', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ChinaCompanyIp.yaml' },
-  { name: 'download_39',        target: 'direct', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Download.list',                format: 'text' },
-  { name: 'adobe_40',           target: 'reject', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/adobe.list',  format: 'text' },
-  { name: 'idm_41',             target: 'reject', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list',    format: 'text' },
+  { name: 'playstore_0',        target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list' },
+  { name: 'cfnat_1',            target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list' },
+  { name: 'localareanetwork_2', target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/LocalAreaNetwork.list' },
+  { name: 'unban_3',            target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list' },
+  { name: 'banad_4',            target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list' },
+  { name: 'banprogramad_5',     target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list' },
+  { name: 'googlefcm_6',        target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleFCM.yaml' },
+  { name: 'googlecn_7',         target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleCN.yaml' },
+  { name: 'steamcn_8',          target: 'direct', format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/SteamCN.yaml' },
+  { name: 'bing_9',             target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bing.yaml' },
+  { name: 'onedrive_10',        target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OneDrive.yaml' },
+  { name: 'microsoft_11',       target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Microsoft.yaml' },
+  { name: 'apple_12',           target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Apple.yaml' },
+  { name: 'telegram_13',        target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Telegram.yaml' },
+  { name: 'openai_14',          target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OpenAi.yaml' },
+  { name: 'ai_15',              target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/ai.list' },
+  { name: 'copilot_16',         target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Copilot.list' },
+  { name: 'githubcopilot_17',   target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/GithubCopilot.list' },
+  { name: 'claude_18',          target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Claude.list' },
+  { name: 'cloudflarecidr_19',  target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/CloudflareCIDR.list' },
+  { name: 'neteasemusic_20',    target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/NetEaseMusic.yaml' },
+  { name: 'epic_21',            target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Epic.yaml' },
+  { name: 'origin_22',          target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Origin.yaml' },
+  { name: 'sony_23',            target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Sony.yaml' },
+  { name: 'steam_24',           target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Steam.yaml' },
+  { name: 'nintendo_25',        target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Nintendo.yaml' },
+  { name: 'youtube_26',         target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/YouTube.yaml' },
+  { name: 'netflix_27',         target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Netflix.yaml' },
+  { name: 'bahamut_28',         target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bahamut.yaml' },
+  { name: 'bilibilihmt_29',     target: 'direct', format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/BilibiliHMT.yaml' },
+  { name: 'bilibili_30',        target: 'direct', format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bilibili.yaml' },
+  { name: 'chinamedia_31',      target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaMedia.list' },
+  { name: 'proxymedia_32',      target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyMedia.list' },
+  { name: 'emby_33',            target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/Emby.list' },
+  { name: 'proxygfwlist_34',    target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ProxyGFWlist.yaml' },
+  { name: 'proxy_35',           target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/proxy.list' },
+  { name: 'direct_36',          target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/direct.list' },
+  { name: 'chinadomain_37',     target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaDomain.list' },
+  { name: 'chinacompanyip_38',  target: 'direct', format: 'yaml', behavior: 'ipcidr', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ChinaCompanyIp.yaml' },
+  { name: 'download_39',        target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Download.list' },
+  { name: 'adobe_40',           target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/adobe.list' },
+  { name: 'idm_41',             target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list' },
 ];
 
 const DEFINED_RULE_SET_NAMES = new Set(RULE_SET_LIST.map((e) => e.name));
@@ -475,7 +476,7 @@ function buildRuleProviders(enableAdblock, referencedNames) {
     if (e.target === 'proxy' && !ENABLE_PROXY_RULESETS) return void (skipped += 1);
     if (referencedNames && referencedNames.size > 0 && !referencedNames.has(e.name)) return void (skipped += 1);
 
-    const fmt = e.format || 'yaml';
+    const fmt = e.format || 'yaml'; // 兜底（所有条目已显式写 format）
     const ext = fmt === 'text' ? 'list' : fmt === 'mrs' ? 'mrs' : 'yaml';
     providers[e.name] = {
       type: 'http',
