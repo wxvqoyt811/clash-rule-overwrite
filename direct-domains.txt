@@ -3,3 +3,5 @@
 +.wandoujia.com
 +.Deepseek.com
 +.itdog.cn
++.vivo.com
++.iqoo.com
