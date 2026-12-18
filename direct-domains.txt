@@ -5,3 +5,4 @@
 +.itdog.cn
 +.vivo.com
 +.iqoo.com
++.vivo.com.cn
