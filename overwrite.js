@@ -1,148 +1,85 @@
-/* ============================================================================
- * 西瓜的脚本.js
+/* ============================ 自定义设置 ============================ */
 
- * DNS：内置 DNS 服务，国内 阿里DNS / 海外 Cloudflare DNS
- * ========================================================================== */
+// 节点测速参数
+const TEST_URL = 'http://www.gstatic.com/generate_204'; // 测速地址
+const TEST_TIMEOUT = 2000;                              // 单次测速超时（毫秒）
+const TEST_INTERVAL = 7200;                             // 测速周期（秒）
+const TEST_TOLERANCE = 0;                               // 切换容差（毫秒）
 
-/* ============================================================================
- * ① 节点测速参数（⚡ 自动选择 / 故障转移 / 倍率分组 / 地区分组 共用）
- * ========================================================================== */
-
-// 测速请求地址：返回 HTTP 204 的空页面，只测“连通性 + 延迟”，几乎不耗流量
-const TEST_URL = 'http://www.gstatic.com/generate_204';
-
-// 单次测速超时（毫秒）：超过这个时间没响应就判定该节点不可用
-const TEST_TIMEOUT = 2000;
-
-// 自动测速周期（秒）：7200 = 每 2 小时重新对所有节点测速一次
-const TEST_INTERVAL = 7200;
-
-// 切换容差（毫秒）：新节点的延迟要比当前节点低出这个值才切换；0 = 只要更快就切
-const TEST_TOLERANCE = 0;
-
-/* ============================================================================
- * ② 自动选择 / 故障转移 / 规则集开关
- * ========================================================================== */
-
-// ⚡ 自动选择 与 故障转移 的“倍率过滤”设置
+// 自动选择 / 故障转移 倍率过滤
 const AUTO_SELECT_RATIO_FILTER = {
-  enable: true,   // true = 启用倍率过滤（倍率超标的节点不参与自动选择）
-  maxRatio: 2,    // 倍率上限：节点名里解析出倍率 > 2 的节点不进入 ⚡ 自动选择 候选列表
+  enable: true,  // 是否启用倍率过滤
+  maxRatio: 2,   // 倍率上限，超过的不参与自动选择
 };
 
-// 故障转移（fallback）是否沿用倍率过滤后的节点列表
+// 故障转移是否沿用倍率过滤后的节点
 const FALLBACK_USES_RATIO_FILTER = true;
 
-// 是否启用“走代理”类规则集（六扇门里 target:'proxy' 的那些）
+// 自动测速节点数量上限（开关在 ruleOptionsEnable.自动测速数量限制）
+// 开启限制时会从候选节点里【随机】抽取该数量
+const AUTO_SELECT_MAX_NODES_SETTING = 200;
+
+// 是否启用“走代理”类规则集
 const ENABLE_PROXY_RULESETS = true;
 
-// 给 Bettbox / 部分客户端提供的兼容字段，一般不动
+// Bettbox 兼容字段
 const Compatible_With_Bettbox = { ruleOptionsEnable: true };
 
-/* ============================================================================
- * ③ 核心策略组名称
- * ========================================================================== */
+// 策略组名称
+const MAIN_GROUP_NAME = '🚀 节点选择'; // 主代理出口
+const ADBLOCK_GROUP_NAME = '🚫 广告拦截'; // 广告拦截
+const FINAL_GROUP_NAME = '🐟 漏网之鱼'; // 兜底出口
+const RATIO_GROUP_NAME = '📊 节点倍率'; // 倍率分组总组
+const NO_RATIO_GROUP_NAME = '无标识 x1'; // 无倍率节点子组
+const AUTO_GROUP_NAME = '⚡ 自动选择'; // 自动测速组
+const FALLBACK_GROUP_NAME = '故障转移'; // 故障转移组
+const SEPARATOR_GROUP_NAME = '——倍率——'; // 倍率分隔项
+const SEPARATOR_GROUP_NAME_2 = '——国家——'; // 地区分隔项
+const REGION_OVERVIEW_GROUP_NAME = '🌍 地区选择'; // 地区分组总组
+const REGION_OTHER_GROUP_NAME = '🌐 其他'; // 识别不出地区的子组
 
-// 主代理组：所有“走代理”的规则最终都指向它
-const MAIN_GROUP_NAME = '🚀 节点选择';
-
-// 广告拦截组：广告/净化类规则集指向它，默认选 REJECT
-const ADBLOCK_GROUP_NAME = '🚫 广告拦截';
-
-// 兜底组：规则全部没命中时走它（第一项是 🚀 节点选择，等于默认代理）
-const FINAL_GROUP_NAME = '🐟 漏网之鱼';
-
-/* ============================================================================
- * ④ 节点分组名称
- * ========================================================================== */
-
-// 倍率分组的总开关组
-const RATIO_GROUP_NAME = '📊 节点倍率';
-
-// 节点名里没有倍率信息时，归到这个子组
-const NO_RATIO_GROUP_NAME = '无标识 x1';
-
-// 自动测速组（url-test）
-const AUTO_GROUP_NAME = '⚡ 自动选择';
-
-// 故障转移组（fallback）
-const FALLBACK_GROUP_NAME = '故障转移';
-
-/* ============================================================================
- * ⑤ 分隔符 / 地区分组名称
- * ========================================================================== */
-
-// “——倍率——”分隔项（点它等于切回 🚀 节点选择）
-const SEPARATOR_GROUP_NAME = '——倍率——';
-
-// “——国家——”分隔项
-const SEPARATOR_GROUP_NAME_2 = '——国家——';
-
-// 地区分组总开关组
-const REGION_OVERVIEW_GROUP_NAME = '🌍 地区选择';
-
-// 识别不出国家时，归到这个子组
-const REGION_OTHER_GROUP_NAME = '🌐 其他';
-
-/* ============================================================================
- * ⑥ 功能开关总表
- * ========================================================================== */
-
+// 功能开关（部分可在客户端直接切换）
 const ruleOptionsEnable = {
-  [AUTO_GROUP_NAME]: true,      // ⚡ 自动选择 组：true = 创建
-  [FALLBACK_GROUP_NAME]: false, // 故障转移 组：true = 创建
-
-  广告拦截: true,               // true = 生成广告规则集并指向 🚫 广告拦截；false = 不拦截
-  过滤信息节点: false,          // true = 过滤「剩余流量/距离下次重置剩余/套餐到期」等假节点
-
-  节点倍率动态分组: true,       // true = 按倍率（x1 / x2 / x3…）自动拆子组
-  倍率分组自动测速: true,       // true = 子组用 url-test；false = select 手动选
-
-  地区动态分组: false,          // true = 按国家/地区拆子组
-  地区分组自动测速: false,      // true = 地区子组用 url-test
+  [AUTO_GROUP_NAME]: true,      // 创建 ⚡ 自动选择 组
+  [FALLBACK_GROUP_NAME]: false, // 创建 故障转移 组
+  自动测速数量限制: false,       // 随机抽取指定数量的节点测速（false = 测全部）
+  广告拦截: true,               // 启用广告拦截规则集
+  过滤信息节点: false,          // 过滤剩余流量/套餐到期等假节点
+  节点倍率动态分组: true,       // 按倍率拆子组
+  倍率分组自动测速: true,       // 倍率子组自动测速
+  地区动态分组: false,          // 按地区拆子组
+  地区分组自动测速: false,      // 地区子组自动测速
 };
 
-/* ============================================================================
- * ⑦ 倍率上限容错值 / ⑧ 节点名识别
- * ========================================================================== */
-
-// 取 maxRatio 并校验，非法则兜底为 2
+// 倍率上限容错值
 const AUTO_SELECT_MAX_RATIO =
-  Number.isFinite(AUTO_SELECT_RATIO_FILTER.maxRatio) &&
-  AUTO_SELECT_RATIO_FILTER.maxRatio > 0
+  Number.isFinite(AUTO_SELECT_RATIO_FILTER.maxRatio) && AUTO_SELECT_RATIO_FILTER.maxRatio > 0
     ? AUTO_SELECT_RATIO_FILTER.maxRatio
     : 2;
 
-// 识别“信息节点”的正则
+// 自动测速数量容错值
+const AUTO_SELECT_MAX_NODES =
+  Number.isFinite(AUTO_SELECT_MAX_NODES_SETTING) && AUTO_SELECT_MAX_NODES_SETTING > 0
+    ? Math.floor(AUTO_SELECT_MAX_NODES_SETTING)
+    : 200;
+
+// 信息节点识别正则
 const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
 
-// 保留名列表：内核内置特殊策略，节点不能用同名
-const RESERVED_PROXY_NAMES = new Set([
-  'DIRECT',
-  'REJECT',
-  'REJECT-DROP',
-  'COMPATIBLE',
-  'PASS',
-  'PASS-RULE',
-  'GLOBAL',
-]);
+// 内核保留策略名，节点不能同名
+const RESERVED_PROXY_NAMES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL']);
 
-/* ============================================================================
- * ⑨ 手动直连域名规则集（最高优先级，每 1 小时更新）
- * ========================================================================== */
-
+// 手动直连域名规则集（最高优先级，1 小时更新）
 const MANUAL_DIRECT_RULE_SET = {
-  name: 'manual_direct',        // 规则集名，rules 里用 RULE-SET,manual_direct,DIRECT 引用
-  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt', // 纯域名列表，+. 前缀=DOMAIN-SUFFIX
-  path: './ruleset/manual_direct.txt', // 本地缓存路径
-  interval: 3600,                      // 更新间隔（秒）：1 小时
+  name: 'manual_direct',
+  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt',
+  path: './ruleset/manual_direct.txt',
+  interval: 3600,
 };
 
-/* ============================================================================
- * ⑩ 工具函数
- * ========================================================================== */
+/* ============================ 工具函数 ============================ */
 
-/* 从节点名里解析倍率：支持「x2 / 2x / ×2 / 2倍」，兼容全角数字 */
+// 解析节点名里的倍率（x2 / 2x / 2倍）
 function extractRatio(name) {
   if (typeof name !== 'string') return null;
   const n = name.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/．/g, '.');
@@ -154,7 +91,7 @@ function extractRatio(name) {
   return m ? m[1] : null;
 }
 
-/* 地区识别规则表：[组名, 关键词, 国家码, 旗帜] → 编译成正则 */
+// 地区识别规则表
 const REGION_RULES = [
   ['🇺🇸 美国', ['美国', '美國', 'United States', '洛杉矶', '圣何塞', '西雅图', '纽约', '达拉斯', '芝加哥', '迈阿密', '硅谷', '凤凰城'], ['US', 'USA'], ['🇺🇸']],
   ['🇭🇰 香港', ['香港', 'Hong Kong', 'HongKong', '深港'], ['HK', 'HKG'], ['🇭🇰']],
@@ -176,18 +113,18 @@ const REGION_RULES = [
   pattern: new RegExp([words.join('|'), flags.join('|'), `(?:^|[^A-Za-z])(?:${codes.join('|')})(?=\\d|[^A-Za-z]|$)`].join('|'), 'i'),
 }));
 
-/* 按节点名判断所属地区 */
+// 按节点名识别地区
 function detectRegion(name) {
   for (const r of REGION_RULES) if (r.pattern.test(name)) return r.name;
   return REGION_OTHER_GROUP_NAME;
 }
 
-/* 分组内快速取值：没有就建空数组 */
+// Map 分组收集
 function pushTo(map, key, value) {
   (map.get(key) || map.set(key, []).get(key)).push(value);
 }
 
-/* 节点去重 + 过滤保留名节点 */
+// 节点去重与保留名过滤
 function dedupeProxies(list) {
   const seen = new Set(RESERVED_PROXY_NAMES), out = [];
   for (const p of list) {
@@ -199,7 +136,7 @@ function dedupeProxies(list) {
   return out;
 }
 
-/* 生成测速组：url-test 自动带测速参数，select 不带 */
+// 生成测速组（url-test 自动带测速参数）
 const mkTestGroup = (name, proxies, type) => ({
   name,
   type,
@@ -207,18 +144,14 @@ const mkTestGroup = (name, proxies, type) => ({
   ...(type === 'url-test' ? { url: TEST_URL, interval: TEST_INTERVAL, timeout: TEST_TIMEOUT, tolerance: TEST_TOLERANCE } : {}),
 });
 
-/* 分隔组：点它等于切回 🚀 节点选择 */
+// 分隔组
 const createSeparatorGroup = (name) => ({ name, type: 'select', proxies: [MAIN_GROUP_NAME] });
 
-/* ============================================================================
- * ⑪ 内置 DNS 服务（国内 阿里DNS / 海外 Cloudflare DNS）
- * ========================================================================== */
+/* ============================ 内置 DNS ============================ */
 
+// DNS 覆写：国内 阿里DNS / 海外 Cloudflare DNS
 function applyDns(config) {
-  // 国内 DNS（阿里）：IPv4 + IPv6 + DoH + DoT
   const CN_DNS = ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1', 'https://dns.alidns.com/dns-query', 'tls://dns.alidns.com'];
-
-  // 海外 DNS（Cloudflare）：DoH + DoT，走代理出口
   const OVERSEAS_DNS = [
     `https://cloudflare-dns.com/dns-query#${MAIN_GROUP_NAME}`,
     `tls://one.one.one.one#${MAIN_GROUP_NAME}`,
@@ -228,7 +161,7 @@ function applyDns(config) {
   const prev = config.dns && typeof config.dns === 'object' ? config.dns : {};
   const prevFilter = Array.isArray(prev['fake-ip-filter']) ? prev['fake-ip-filter'] : [];
 
-  // DNS 服务器域名静态解析，避免解析 DNS 服务器自身时死循环
+  // DNS 服务器域名静态解析
   config.hosts = {
     ...(config.hosts && typeof config.hosts === 'object' ? config.hosts : {}),
     'dns.alidns.com': ['223.5.5.5', '223.6.6.6'],
@@ -238,35 +171,24 @@ function applyDns(config) {
 
   config.dns = {
     ...prev,
-    enable: true,                  // 开启内置 DNS
-    listen: '0.0.0.0:1053',        // 内置 DNS 监听地址
-    ipv6: true,                    // 解析/返回 IPv6
+    enable: true,
+    listen: '0.0.0.0:1053',
+    ipv6: true,
     'use-hosts': true,
     'use-system-hosts': true,
     'cache-algorithm': 'arc',
-
-    'enhanced-mode': 'fake-ip',            // fake-ip 模式，防 DNS 污染
-    'fake-ip-range': '198.18.0.1/15',      // fake-ip IPv4 段
-    'fake-ip-range6': '2001:2::1/48',      // fake-ip IPv6 段
-    'respect-rules': true,                 // DNS 查询也按 rules 分流（配合 #策略）
-
-    // fake-ip 白名单：这些域名不做 fake-ip，直接给真实 IP
-    'fake-ip-filter': Array.from(new Set([...prevFilter, 'rule-set:localareanetwork_2', 'rule-set:direct_36', 'rule-set:chinamedia_31', '+.local', '+.lan', '+.arpa', 'localhost', 'time.*.com', 'ntp.*.com', '+.market.xiaomi.com'])),
-
-    // 引导 DNS（解析 DNS 服务器域名自身，只能是纯 IP）
+    'enhanced-mode': 'fake-ip',
+    'fake-ip-range': '198.18.0.1/15',
+    'fake-ip-range6': '2001:2::1/48',
+    'respect-rules': true,
+    'fake-ip-filter': Array.from(
+      new Set([...prevFilter, 'rule-set:localareanetwork_2', 'rule-set:direct_36', 'rule-set:chinamedia_31', '+.local', '+.lan', '+.arpa', 'localhost', 'time.*.com', 'ntp.*.com', '+.market.xiaomi.com'])
+    ),
     'default-nameserver': ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1'],
-
-    // 解析代理节点域名
     'proxy-server-nameserver': CN_DNS,
-
-    // 走 DIRECT 的域名
     'direct-nameserver': CN_DNS,
     'direct-nameserver-follow-policy': true,
-
-    // 默认（境外）DNS
     nameserver: OVERSEAS_DNS,
-
-    // 按规则集分流 DNS：局域网 / 国内直连 / 国内媒体 / 哔哩哔哩 用国内 DNS
     'nameserver-policy': {
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': CN_DNS,
@@ -279,18 +201,15 @@ function applyDns(config) {
   return config;
 }
 
-/* ============================================================================
- * ⑫ 主流程
- * ========================================================================== */
+/* ============================ 主流程 ============================ */
 
 function main(config) {
   if (!config || typeof config !== 'object') return config;
   const mainGroup = MAIN_GROUP_NAME;
 
-  /* ---- 1. 节点清洗 ---- */
+  /* ---- 节点清洗 ---- */
   const raw = Array.isArray(config.proxies) ? config.proxies : [];
   const provNames = Object.keys(config['proxy-providers'] && typeof config['proxy-providers'] === 'object' ? config['proxy-providers'] : {});
-  // 只有 proxy-providers、没有 proxies 列表时无法安全重写分组，直接放过
   if (raw.length === 0 && provNames.length > 0) {
     console.warn('[代理脚本] 订阅仅包含 proxy-providers（无 proxies 列表），本脚本无法安全改写分组，已跳过改写');
     return config;
@@ -299,7 +218,6 @@ function main(config) {
   const valid = raw.filter((p) => p && typeof p.name === 'string');
   const filtered = ruleOptionsEnable.过滤信息节点 !== false ? valid.filter((p) => !INFO_PROXY_REGEX.test(p.name)) : valid;
 
-  // 与策略组同名的节点会被剔除，避免内核报重复名
   const reserved = new Set([MAIN_GROUP_NAME, ADBLOCK_GROUP_NAME, FINAL_GROUP_NAME, RATIO_GROUP_NAME, NO_RATIO_GROUP_NAME, AUTO_GROUP_NAME, FALLBACK_GROUP_NAME, SEPARATOR_GROUP_NAME, SEPARATOR_GROUP_NAME_2, REGION_OVERVIEW_GROUP_NAME, REGION_OTHER_GROUP_NAME]);
   const proxies = dedupeProxies(filtered).filter((p) => {
     if (!reserved.has(p.name)) return true;
@@ -311,7 +229,7 @@ function main(config) {
   const proxyNames = proxies.map((p) => p.name);
   const usableNames = proxyNames.length > 0 ? proxyNames : ['DIRECT'];
 
-  /* ---- 2. 倍率分组 ---- */
+  /* ---- 倍率分组 ---- */
   const enableRatio = ruleOptionsEnable.节点倍率动态分组 !== false && proxyNames.length > 0;
   const ratioType = ruleOptionsEnable.倍率分组自动测速 !== false ? 'url-test' : 'select';
   const ratioMap = new Map(), noRatioNames = [];
@@ -327,14 +245,13 @@ function main(config) {
   const ratioEntries = [];
   if (enableRatio) {
     Array.from(ratioMap.keys()).forEach((k) => ratioEntries.push({ r: parseFloat(k), g: mkTestGroup(`倍率 x${k}`, ratioMap.get(k), ratioType) }));
-    // 无倍率节点按 1 倍处理，排在 1 倍位置
     if (noRatioNames.length > 0) ratioEntries.push({ r: 1, g: mkTestGroup(NO_RATIO_GROUP_NAME, noRatioNames, ratioType) });
     ratioEntries.sort((a, b) => a.r - b.r);
   }
   const ratioSubGroups = ratioEntries.map((e) => e.g);
   const ratioOverviewGroup = ratioSubGroups.length > 0 ? { name: RATIO_GROUP_NAME, type: 'select', proxies: ratioSubGroups.map((g) => g.name) } : null;
 
-  /* ---- 3. 地区分组 ---- */
+  /* ---- 地区分组 ---- */
   const enableRegion = ruleOptionsEnable.地区动态分组 === true && proxyNames.length > 0;
   const regionType = ruleOptionsEnable.地区分组自动测速 === true ? 'url-test' : 'select';
   const regionSubGroups = [];
@@ -343,7 +260,6 @@ function main(config) {
   if (enableRegion) {
     const rMap = new Map();
     proxies.forEach((p) => pushTo(rMap, detectRegion(p.name), p.name));
-    // 按 REGION_RULES 顺序输出，最后补上「🌐 其他」
     REGION_RULES.map((r) => r.name).concat(REGION_OTHER_GROUP_NAME).forEach((rn) => {
       const names = rMap.get(rn);
       if (names && names.length > 0) regionSubGroups.push(mkTestGroup(rn, names, regionType));
@@ -351,87 +267,83 @@ function main(config) {
     if (regionSubGroups.length > 0) regionOverviewGroup = { name: REGION_OVERVIEW_GROUP_NAME, type: 'select', proxies: regionSubGroups.map((g) => g.name) };
   }
 
-  /* ---- 4. 自动选择 / 故障转移 ---- */
+  /* ---- 自动选择 / 故障转移 ---- */
   const enableAuto = ruleOptionsEnable[AUTO_GROUP_NAME] !== false && proxyNames.length > 0;
   const enableFallback = ruleOptionsEnable[FALLBACK_GROUP_NAME] !== false && proxyNames.length > 0;
   const enableAdblock = ruleOptionsEnable.广告拦截 !== false;
 
-  // ⚡ 自动选择 候选节点（按倍率上限过滤）
+  // 自动测速候选节点：先按倍率过滤
   let autoTestProxies = proxyNames;
   if (AUTO_SELECT_RATIO_FILTER.enable !== false) {
     autoTestProxies = proxyNames.filter((n) => { const r = extractRatio(n); return r === null || parseFloat(r) <= AUTO_SELECT_MAX_RATIO; });
-    // 全被过滤掉时兜底用全量节点，避免组为空
     if (autoTestProxies.length === 0) {
       console.warn(`[代理脚本] 所有节点倍率均高于 ${AUTO_SELECT_MAX_RATIO}，⚡ 自动选择已回退为全量节点`);
       autoTestProxies = proxyNames;
     }
   }
+
+  // 再按数量限制【随机】抽 N 个（不再按订阅顺序取前 N 个）
+  if (ruleOptionsEnable.自动测速数量限制 !== false && autoTestProxies.length > AUTO_SELECT_MAX_NODES) {
+    const pool = autoTestProxies.slice();
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = pool[i];
+      pool[i] = pool[j];
+      pool[j] = t;
+    }
+    autoTestProxies = pool.slice(0, AUTO_SELECT_MAX_NODES);
+  }
+
   const fallbackProxies = FALLBACK_USES_RATIO_FILTER && autoTestProxies.length > 0 ? autoTestProxies : proxyNames;
 
-  /* ---- 5. 组装策略组 ---- */
+  /* ---- 组装策略组 ---- */
   const groups = [];
 
-  // 🚀 节点选择：自动选择 / 故障转移 / 倍率总组 / 地区总组 / 所有节点
   groups.push({
     name: mainGroup,
     type: 'select',
     proxies: [enableAuto && AUTO_GROUP_NAME, enableFallback && FALLBACK_GROUP_NAME, ratioOverviewGroup && RATIO_GROUP_NAME, regionOverviewGroup && REGION_OVERVIEW_GROUP_NAME, ...usableNames].filter(Boolean),
   });
 
-  // ⚡ 自动选择：url-test，自动挑延迟最低的节点
   if (enableAuto) groups.push({ name: AUTO_GROUP_NAME, type: 'url-test', proxies: autoTestProxies, url: TEST_URL, interval: TEST_INTERVAL, timeout: TEST_TIMEOUT, tolerance: TEST_TOLERANCE });
 
-  // 🐟 漏网之鱼：兜底组，第一项是 🚀 节点选择（=默认代理）
   groups.push({
     name: FINAL_GROUP_NAME,
     type: 'select',
     proxies: [mainGroup, ratioOverviewGroup && RATIO_GROUP_NAME, regionOverviewGroup && REGION_OVERVIEW_GROUP_NAME, enableAuto && AUTO_GROUP_NAME, enableFallback && FALLBACK_GROUP_NAME, 'DIRECT', 'REJECT'].filter(Boolean),
   });
 
-  // 🚫 广告拦截：默认 REJECT，可切 DIRECT 或 🚀 节点选择
   if (enableAdblock) groups.push({ name: ADBLOCK_GROUP_NAME, type: 'select', proxies: ['REJECT', 'DIRECT', mainGroup] });
 
-  // 故障转移：按顺序用第一个可用节点，挂了自动换下一个
   if (enableFallback) groups.push({ name: FALLBACK_GROUP_NAME, type: 'fallback', proxies: fallbackProxies, url: TEST_URL, interval: TEST_INTERVAL, timeout: TEST_TIMEOUT });
 
-  // 倍率分组：分隔项 + 总组 + 各倍率子组
   if (ratioSubGroups.length > 0) groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME), ...(ratioOverviewGroup ? [ratioOverviewGroup] : []), ...ratioSubGroups);
 
-  // 地区分组：分隔项 + 总组 + 各国家/地区子组
   if (regionSubGroups.length > 0) groups.push(createSeparatorGroup(SEPARATOR_GROUP_NAME_2), ...(regionOverviewGroup ? [regionOverviewGroup] : []), ...regionSubGroups);
 
   config['proxy-groups'] = groups;
 
-  // 告诉兼容层：哪些策略组开关确实生成了组
+  // 客户端可开关项：策略组开关 + 自动测速数量限制
   const created = new Set(groups.map((g) => g.name));
-  Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter((k) => created.has(k));
+  Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
+    (k) => created.has(k) || k === '自动测速数量限制'
+  );
 
-  /* ---- 6. 规则 + 基础配置 + 内置 DNS ---- */
+  /* ---- 规则 / 基础配置 / DNS ---- */
   config.rules = buildProxyRules(mainGroup, enableAdblock);
-
   config.mode = 'rule';
   config['unified-delay'] = true;
   config['tcp-concurrent'] = true;
   config.ipv6 = true;
 
-  applyDns(config); // ← 内置 DNS 服务（国内阿里 / 海外 Cloudflare）
+  applyDns(config);
 
-  // 只保留规则/DNS 真正引用到的 rule-provider，避免无谓下载
   config['rule-providers'] = buildRuleProviders(enableAdblock, collectReferencedRuleSetNames(config.rules, config.dns));
-
   return config;
 }
 
-/* ============================================================================
-
- * ----------------------------------------------------------------------------
- * target  : 'direct' → DIRECT（仅 全球直连 / 国内媒体 / 哔哩哔哩 三组）
- *           'proxy'  → 🚀 节点选择（其余全部走代理）
- *           'reject' → 🚫 广告拦截（受 ruleOptionsEnable.广告拦截 控制）
- * format  : 'text' = 裸文本 .list；缺省 = yaml
- * behavior: 'ipcidr' = 纯 IP 段；缺省 = classical
- * ========================================================================== */
-
+/* ============================ 规则集清单（六扇门订阅.yaml） ============================ */
+// target: direct=DIRECT / proxy=🚀 节点选择 / reject=🚫 广告拦截
 const RULE_SET_LIST = [
   { name: 'playstore_0',        target: 'proxy',  url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list',        format: 'text' },
   { name: 'cfnat_1',            target: 'direct', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list',            format: 'text' },
@@ -477,16 +389,12 @@ const RULE_SET_LIST = [
   { name: 'idm_41',             target: 'reject', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list',    format: 'text' },
 ];
 
-// 已定义的规则集名集合（用于校验 DNS 里 rule-set:xxx 是否合法）
 const DEFINED_RULE_SET_NAMES = new Set(RULE_SET_LIST.map((e) => e.name));
-// rule-set 引用前缀
 const RULE_SET_PREFIX = 'rule-set:';
 
-/* ============================================================================
- * ⑭ 规则集引用收集 / DNS 清洗
- * ========================================================================== */
+/* ============================ 规则集引用 / 清洗 ============================ */
 
-/* 从文本里提取 rule-set 名（支持 RULE-SET,xxx,组 和 rule-set:xxx） */
+// 从文本中提取 rule-set 名
 function addRuleSetRefsFromText(text, nameSet) {
   if (typeof text !== 'string') return;
   const m = text.match(/^\s*RULE-SET\s*,\s*([^,\s]+)\s*,/i);
@@ -496,7 +404,7 @@ function addRuleSetRefsFromText(text, nameSet) {
   while ((x = re.exec(text)) !== null) nameSet.add(x[1]);
 }
 
-/* 递归遍历任意结构，收集所有 rule-set 名 */
+// 递归收集所有 rule-set 名
 function collectRuleSetNamesDeep(value, nameSet, seen = new WeakSet()) {
   if (typeof value === 'string') return addRuleSetRefsFromText(value, nameSet);
   if (Array.isArray(value)) {
@@ -511,7 +419,7 @@ function collectRuleSetNamesDeep(value, nameSet, seen = new WeakSet()) {
   }
 }
 
-/* 收集 rules + dns 中引用的全部规则集名 */
+// 收集 rules + dns 引用的规则集名
 function collectReferencedRuleSetNames(rules, dnsConfig) {
   const nameSet = new Set();
   collectRuleSetNamesDeep(rules, nameSet);
@@ -519,7 +427,7 @@ function collectReferencedRuleSetNames(rules, dnsConfig) {
   return nameSet;
 }
 
-/* 清理 DNS 里引用了但未定义的规则集，防止内核启动报错 */
+// 移除 DNS 里未定义的规则集引用
 function sanitizeDnsRuleSetRefs(dnsConfig) {
   if (!dnsConfig || typeof dnsConfig !== 'object') return;
   const unknown = new Set();
@@ -546,12 +454,10 @@ function sanitizeDnsRuleSetRefs(dnsConfig) {
   }
 }
 
-/* ============================================================================
- * ⑮ 构建 rule-providers 与规则
- * ========================================================================== */
+/* ============================ rule-providers / 规则 ============================ */
 
+// 生成 rule-providers（只生成被引用的）
 function buildRuleProviders(enableAdblock, referencedNames) {
-  // manual_direct 始终加入（behavior=domain、format=text）
   const providers = {
     [MANUAL_DIRECT_RULE_SET.name]: {
       type: 'http',
@@ -565,7 +471,6 @@ function buildRuleProviders(enableAdblock, referencedNames) {
 
   let skipped = 0;
   RULE_SET_LIST.forEach((e) => {
-    // 广告拦截关闭 / 代理规则集关闭 / 未被引用 → 不生成
     if (e.target === 'reject' && !enableAdblock) return;
     if (e.target === 'proxy' && !ENABLE_PROXY_RULESETS) return void (skipped += 1);
     if (referencedNames && referencedNames.size > 0 && !referencedNames.has(e.name)) return void (skipped += 1);
@@ -578,7 +483,7 @@ function buildRuleProviders(enableAdblock, referencedNames) {
       format: fmt,
       url: e.url,
       path: `./ruleset/${e.name}.${ext}`,
-      interval: 86400, // 六扇门规则集统一 24 小时更新
+      interval: 86400,
     };
   });
 
@@ -586,12 +491,12 @@ function buildRuleProviders(enableAdblock, referencedNames) {
   return providers;
 }
 
-/* 规则出口映射：根据 target 决定落到哪个策略组 */
+// 规则出口映射
 function ruleTargetOf(e, mainGroup) {
   return e.target === 'proxy' ? mainGroup : e.target === 'reject' ? ADBLOCK_GROUP_NAME : 'DIRECT';
 }
 
-/* 规则列表：manual_direct 直连 → 六扇门规则集 → MATCH 兜底 */
+// 生成规则：manual_direct 直连 → 六扇门规则集 → MATCH 兜底
 function buildProxyRules(mainGroup, enableAdblock) {
   const rules = [`RULE-SET,${MANUAL_DIRECT_RULE_SET.name},DIRECT`];
   RULE_SET_LIST.forEach((e) => {
@@ -603,9 +508,7 @@ function buildProxyRules(mainGroup, enableAdblock) {
   return rules;
 }
 
-/* ============================================================================
- * ⑯ 导出
- * ========================================================================== */
+/* ============================ 导出 ============================ */
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { main, Compatible_With_Bettbox, ruleOptionsEnable };
