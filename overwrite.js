@@ -497,7 +497,7 @@ function ruleTargetOf(e, mainGroup) {
   return e.target === 'proxy' ? mainGroup : e.target === 'reject' ? ADBLOCK_GROUP_NAME : 'DIRECT';
 }
 
-// 生成规则：manual_direct 直连 → 六扇门规则集 → MATCH 兜底
+// 生成规则：manual_direct 直连 → 规则集 → MATCH 兜底
 function buildProxyRules(mainGroup, enableAdblock) {
   const rules = [`RULE-SET,${MANUAL_DIRECT_RULE_SET.name},DIRECT`];
   RULE_SET_LIST.forEach((e) => {
