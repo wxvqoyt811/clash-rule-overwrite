@@ -6,3 +6,4 @@
 +.vivo.com
 +.iqoo.com
 +.vivo.com.cn
++.yuque.com
