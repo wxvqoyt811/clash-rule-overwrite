@@ -1,19 +1,25 @@
 # 文件名：direct-domains.txt（仓库根目录，UTF-8 无 BOM）
 # 每行一个，+. 等价于 DOMAIN-SUFFIX：匹配 google.com 和 www.google.com 等所有子域名
+# ----------------------------------
 # 豌豆荚
 +.wandoujia.com
 +.25pp.com
+# ----------------------------------
 # Deepseek
 +.Deepseek.com
+# ----------------------------------
 # itdog
 +.itdog.cn
-#vivo
+# ----------------------------------
+# vivo
 +.vivo.com
 +.iqoo.com
 +.vivo.com.cn
+# ----------------------------------
 # 语雀
 +.yuque.com
-#蓝奏云
+# ----------------------------------
+# 蓝奏云
 +.lanzou.com
 +.woozooo.com
 +.lanzoub.com
@@ -66,3 +72,4 @@
 +.lanzw.com
 +.lanzx.com
 +.lanzy.com
+# ----------------------------------
