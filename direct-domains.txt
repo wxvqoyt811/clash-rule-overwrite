@@ -7,3 +7,6 @@
 +.iqoo.com
 +.vivo.com.cn
 +.yuque.com
++.woozooo.com
++.25pp.com
+
