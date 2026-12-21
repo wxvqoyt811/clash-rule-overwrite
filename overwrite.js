@@ -49,6 +49,8 @@ const ruleOptionsEnable = {
   倍率分组自动测速: true,       // 倍率子组自动测速
   地区动态分组: false,          // 按地区拆子组
   地区分组自动测速: false,      // 地区子组自动测速
+  'Google DNS': false,          // 开启后：代理请求的 DNS 解析使用 Google DNS
+  'Cloudflare DNS': true,       // 开启后：代理请求的 DNS 解析使用 Cloudflare DNS
 };
 
 // 倍率上限容错值
@@ -149,14 +151,63 @@ const createSeparatorGroup = (name) => ({ name, type: 'select', proxies: [MAIN_G
 
 /* ============================ 内置 DNS ============================ */
 
-// DNS 覆写：国内 阿里DNS / 海外 Cloudflare DNS
+// 海外 DNS 提供方定义（按开关自由组合）
+const DNS_PROVIDER_GOOGLE = {
+  DOH: 'https://dns.google/dns-query',                     // DoH
+  DOT: 'tls://dns.google',                                 // DoT
+  IPV4: ['8.8.8.8', '8.8.4.4'],                            // IPv4
+  IPV6: ['2606:4700:4700::1111', '2606:4700:4700::1001'],  // IPv6（按需求提供的地址，实际属于 Cloudflare 网段）
+};
+
+const DNS_PROVIDER_CLOUDFLARE = {
+  DOH: 'https://cloudflare-dns.com/dns-query',
+  DOT: ['tls://one.one.one.one', 'tls://1dot1dot1dot1.cloudflare-dns.com'],
+};
+
+// 裸 IP 规范化为 udp:// 服务器
+// 注意：IPv6 必须加方括号并显式写端口，否则带 #代理组 时内核解析会报 "too many colons in address"
+const asUdpDnsServer = (ip) => (ip.includes(':') ? `udp://[${ip}]:53` : `udp://${ip}:53`);
+
+// 给 DNS 服务器附加代理出口（respect-rules 下走主代理组）
+const withMainProxy = (server) => `${server}#${MAIN_GROUP_NAME}`;
+
+// 按开关生成海外 DNS 列表
+function buildOverseasDns() {
+  const servers = [];
+  const useGoogle = ruleOptionsEnable['Google DNS'] === true;
+  const useCloudflare = ruleOptionsEnable['Cloudflare DNS'] !== false;
+  const hasAny = useGoogle || useCloudflare;
+  const effectiveGoogle = hasAny ? useGoogle : false;
+  const effectiveCloudflare = hasAny ? useCloudflare : true;
+
+  // 两个开关都关闭时，回退为 Cloudflare DNS，避免没有可用海外 DNS
+  if (!hasAny) {
+    console.warn('[代理脚本] Google DNS 与 Cloudflare DNS 均已关闭，海外 DNS 已回退为 Cloudflare DNS');
+  }
+
+  if (effectiveGoogle) {
+    servers.push(
+      withMainProxy(DNS_PROVIDER_GOOGLE.DOH),
+      withMainProxy(DNS_PROVIDER_GOOGLE.DOT),
+      ...DNS_PROVIDER_GOOGLE.IPV4.map((ip) => withMainProxy(asUdpDnsServer(ip))),
+      ...DNS_PROVIDER_GOOGLE.IPV6.map((ip) => withMainProxy(asUdpDnsServer(ip)))
+    );
+  }
+
+  if (effectiveCloudflare) {
+    servers.push(
+      withMainProxy(DNS_PROVIDER_CLOUDFLARE.DOH),
+      ...DNS_PROVIDER_CLOUDFLARE.DOT.map(withMainProxy)
+    );
+  }
+
+  return Array.from(new Set(servers));
+}
+
+// DNS 覆写：国内 阿里DNS / 海外 Google或Cloudflare DNS（由开关决定）
 function applyDns(config) {
   const CN_DNS = ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1', 'https://dns.alidns.com/dns-query', 'tls://dns.alidns.com'];
-  const OVERSEAS_DNS = [
-    `https://cloudflare-dns.com/dns-query#${MAIN_GROUP_NAME}`,
-    `tls://one.one.one.one#${MAIN_GROUP_NAME}`,
-    `tls://1dot1dot1dot1.cloudflare-dns.com#${MAIN_GROUP_NAME}`,
-  ];
+  const OVERSEAS_DNS = buildOverseasDns();
 
   const prev = config.dns && typeof config.dns === 'object' ? config.dns : {};
   const prevFilter = Array.isArray(prev['fake-ip-filter']) ? prev['fake-ip-filter'] : [];
@@ -166,6 +217,7 @@ function applyDns(config) {
     ...(config.hosts && typeof config.hosts === 'object' ? config.hosts : {}),
     'dns.alidns.com': ['223.5.5.5', '223.6.6.6'],
     'cloudflare-dns.com': ['1.1.1.1', '1.0.0.1'],
+    'one.one.one.one': ['1.1.1.1', '1.0.0.1'],
     'dns.google': ['8.8.8.8', '8.8.4.4'],
   };
 
@@ -323,10 +375,11 @@ function main(config) {
 
   config['proxy-groups'] = groups;
 
-  // 客户端可开关项：策略组开关 + 自动测速数量限制
+  // 客户端可开关项：策略组开关 + 自动测速数量限制 + DNS 开关
   const created = new Set(groups.map((g) => g.name));
+  const EXTRA_TOGGLE_KEYS = new Set(['自动测速数量限制', 'Google DNS', 'Cloudflare DNS']);
   Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
-    (k) => created.has(k) || k === '自动测速数量限制'
+    (k) => created.has(k) || EXTRA_TOGGLE_KEYS.has(k)
   );
 
   /* ---- 规则 / 基础配置 / DNS ---- */
