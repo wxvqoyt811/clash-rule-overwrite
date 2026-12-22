@@ -23,7 +23,7 @@ const AUTO_SELECT_MAX_NODES_SETTING = 10;
 const ENABLE_PROXY_RULESETS = true;
 
 // Bettbox 兼容字段
-const Compatible_With_Bettbox = { ruleOptionsEnable: true };
+const Compatible_WithBettbox = { ruleOptionsEnable: true };
 
 // 策略组名称
 const MAIN_GROUP_NAME = '🚀 节点选择'; // 主代理出口
@@ -153,10 +153,8 @@ const createSeparatorGroup = (name) => ({ name, type: 'select', proxies: [MAIN_G
 
 // 海外 DNS 提供方定义（按开关自由组合）
 const DNS_PROVIDER_GOOGLE = {
-  DOH: 'https://dns.google/dns-query',                     // DoH
-  DOT: 'tls://dns.google',                                 // DoT
-  IPV4: ['8.8.8.8', '8.8.4.4'],                            // IPv4
-  IPV6: ['2606:4700:4700::1111', '2606:4700:4700::1001'],  // IPv6（按需求提供的地址，实际属于 Cloudflare 网段）
+  DOH: 'https://dns.google/dns-query', // DoH
+  DOT: 'tls://dns.google',             // DoT
 };
 
 const DNS_PROVIDER_CLOUDFLARE = {
@@ -164,14 +162,10 @@ const DNS_PROVIDER_CLOUDFLARE = {
   DOT: ['tls://one.one.one.one', 'tls://1dot1dot1dot1.cloudflare-dns.com'],
 };
 
-// 裸 IP 规范化为 udp:// 服务器
-// 注意：IPv6 必须加方括号并显式写端口，否则带 #代理组 时内核解析会报 "too many colons in address"
-const asUdpDnsServer = (ip) => (ip.includes(':') ? `udp://[${ip}]:53` : `udp://${ip}:53`);
-
 // 给 DNS 服务器附加代理出口（respect-rules 下走主代理组）
 const withMainProxy = (server) => `${server}#${MAIN_GROUP_NAME}`;
 
-// 按开关生成海外 DNS 列表
+// 按开关生成海外 DNS 列表（仅 DoH / DoT）
 function buildOverseasDns() {
   const servers = [];
   const useGoogle = ruleOptionsEnable['Google DNS'] === true;
@@ -188,9 +182,7 @@ function buildOverseasDns() {
   if (effectiveGoogle) {
     servers.push(
       withMainProxy(DNS_PROVIDER_GOOGLE.DOH),
-      withMainProxy(DNS_PROVIDER_GOOGLE.DOT),
-      ...DNS_PROVIDER_GOOGLE.IPV4.map((ip) => withMainProxy(asUdpDnsServer(ip))),
-      ...DNS_PROVIDER_GOOGLE.IPV6.map((ip) => withMainProxy(asUdpDnsServer(ip)))
+      withMainProxy(DNS_PROVIDER_GOOGLE.DOT)
     );
   }
 
@@ -224,17 +216,24 @@ function applyDns(config) {
   config.dns = {
     ...prev,
     enable: true,
-    listen: '0.0.0.0:1053',
     ipv6: true,
     'use-hosts': true,
     'use-system-hosts': true,
     'cache-algorithm': 'arc',
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/15',
-    'fake-ip-range6': '2001:2::1/48',
+    'fake-ip-range6': 'fc00::/18',
     'respect-rules': true,
     'fake-ip-filter': Array.from(
-      new Set([...prevFilter, 'rule-set:localareanetwork_2', 'rule-set:direct_36', 'rule-set:chinamedia_31', '+.local', '+.lan', '+.arpa', 'localhost', 'time.*.com', 'ntp.*.com', '+.market.xiaomi.com'])
+      new Set([
+        ...prevFilter,
+        `rule-set:${MANUAL_DIRECT_RULE_SET.name}`,
+        'rule-set:localareanetwork_2',
+        'rule-set:direct_36',
+        'rule-set:chinamedia_31',
+        '+.local', '+.lan', '+.arpa', 'localhost',
+        'time.*.com', 'ntp.*.com', '+.market.xiaomi.com',
+      ])
     ),
     'default-nameserver': ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1'],
     'proxy-server-nameserver': CN_DNS,
@@ -242,6 +241,7 @@ function applyDns(config) {
     'direct-nameserver-follow-policy': true,
     nameserver: OVERSEAS_DNS,
     'nameserver-policy': {
+      [`rule-set:${MANUAL_DIRECT_RULE_SET.name}`]: CN_DNS,
       'rule-set:localareanetwork_2': 'system',
       'rule-set:direct_36': CN_DNS,
       'rule-set:chinamedia_31': CN_DNS,
@@ -378,7 +378,7 @@ function main(config) {
   // 客户端可开关项：策略组开关 + 自动测速数量限制 + DNS 开关
   const created = new Set(groups.map((g) => g.name));
   const EXTRA_TOGGLE_KEYS = new Set(['自动测速数量限制', 'Google DNS', 'Cloudflare DNS']);
-  Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
+  Compatible_WithBettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
     (k) => created.has(k) || EXTRA_TOGGLE_KEYS.has(k)
   );
 
@@ -466,7 +466,8 @@ const RULE_SET_LIST = [
   { name: 'idm_41',             target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list' },
 ];
 
-const DEFINED_RULE_SET_NAMES = new Set(RULE_SET_LIST.map((e) => e.name));
+// 把 manual_direct 也纳入已定义规则集，避免 sanitizeDnsRuleSetRefs 误删它的引用
+const DEFINED_RULE_SET_NAMES = new Set([MANUAL_DIRECT_RULE_SET.name, ...RULE_SET_LIST.map((e) => e.name)]);
 const RULE_SET_PREFIX = 'rule-set:';
 
 /* ============================ 规则集引用 / 清洗 ============================ */
@@ -588,5 +589,5 @@ function buildProxyRules(mainGroup, enableAdblock) {
 /* ============================ 导出 ============================ */
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { main, Compatible_With_Bettbox, ruleOptionsEnable };
+  module.exports = { main, Compatible_WithBettbox, ruleOptionsEnable };
 }
