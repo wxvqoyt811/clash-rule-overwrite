@@ -23,7 +23,12 @@ const AUTO_SELECT_MAX_NODES_SETTING = 10;
 const ENABLE_PROXY_RULESETS = true;
 
 // Bettbox 兼容字段
-const Compatible_WithBettbox = { ruleOptionsEnable: true };
+// 注意：变量名必须与客户端约定完全一致（Compatible_With_Bettbox，两个 t），
+// 写错会导致客户端的「其他功能」自定义按钮全部不显示。
+const Compatible_With_Bettbox = {
+  ruleOptionsEnable: true,
+  policyGroupOptions: [],
+};
 
 // 策略组名称
 const MAIN_GROUP_NAME = '🚀 节点选择'; // 主代理出口
@@ -52,6 +57,13 @@ const ruleOptionsEnable = {
   'Google DNS': false,          // 开启后：代理请求的 DNS 解析使用 Google DNS
   'Cloudflare DNS': true,       // 开启后：代理请求的 DNS 解析使用 Cloudflare DNS
 };
+
+// 关键修复：客户端的「其他功能」自定义按钮列表 = ruleOptionsEnable 里全部布尔开关
+// 不再按“策略组是否创建 / 白名单”过滤，避免按钮在某些组合下消失
+const ALL_TOGGLE_KEYS = Object.keys(ruleOptionsEnable).filter(
+  (k) => typeof ruleOptionsEnable[k] === 'boolean'
+);
+Compatible_With_Bettbox.policyGroupOptions = ALL_TOGGLE_KEYS.slice();
 
 // 倍率上限容错值
 const AUTO_SELECT_MAX_RATIO =
@@ -264,6 +276,7 @@ function main(config) {
   const provNames = Object.keys(config['proxy-providers'] && typeof config['proxy-providers'] === 'object' ? config['proxy-providers'] : {});
   if (raw.length === 0 && provNames.length > 0) {
     console.warn('[代理脚本] 订阅仅包含 proxy-providers（无 proxies 列表），本脚本无法安全改写分组，已跳过改写');
+    Compatible_With_Bettbox.policyGroupOptions = ALL_TOGGLE_KEYS.slice();
     return config;
   }
 
@@ -375,12 +388,8 @@ function main(config) {
 
   config['proxy-groups'] = groups;
 
-  // 客户端可开关项：策略组开关 + 自动测速数量限制 + DNS 开关
-  const created = new Set(groups.map((g) => g.name));
-  const EXTRA_TOGGLE_KEYS = new Set(['自动测速数量限制', 'Google DNS', 'Cloudflare DNS']);
-  Compatible_WithBettbox.policyGroupOptions = Object.keys(ruleOptionsEnable).filter(
-    (k) => created.has(k) || EXTRA_TOGGLE_KEYS.has(k)
-  );
+  // 关键修复：客户端「其他功能」的自定义按钮 = ruleOptionsEnable 的全部开关
+  Compatible_With_Bettbox.policyGroupOptions = ALL_TOGGLE_KEYS.slice();
 
   /* ---- 规则 / 基础配置 / DNS ---- */
   config.rules = buildProxyRules(mainGroup, enableAdblock);
@@ -589,5 +598,5 @@ function buildProxyRules(mainGroup, enableAdblock) {
 /* ============================ 导出 ============================ */
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { main, Compatible_WithBettbox, ruleOptionsEnable };
+  module.exports = { main, Compatible_With_Bettbox, ruleOptionsEnable };
 }
