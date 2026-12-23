@@ -406,7 +406,7 @@ function main(config) {
 
 /* ============================ 规则集清单（六扇门订阅.yaml） ============================ */
 // target: direct=DIRECT / proxy=🚀 节点选择 / reject=🚫 广告拦截
-// format: text=.list 纯文本 / yaml=.yaml 结构（已全部显式写出）
+// format: text=.list 纯文本 / yaml=.yaml 结构（已全部显式写出）/ mrs= Mihomo 二进制规则集
 const RULE_SET_LIST = [
   { name: 'playstore_0',        target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list' },
   { name: 'cfnat_1',            target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list' },
@@ -414,6 +414,11 @@ const RULE_SET_LIST = [
   { name: 'unban_3',            target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list' },
   { name: 'banad_4',            target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list' },
   { name: 'banprogramad_5',     target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list' },
+  // ↓↓↓ 新增：广告拦截 · 前置轮（Smart-Config-Kit 融合规则集）
+  { name: 'scki-fused-010-ad-domain',   target: 'reject', format: 'mrs',  behavior: 'domain',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-domain.mrs?scki=v6.0.36' },
+  { name: 'scki-fused-010-ad-ipcidr',   target: 'reject', format: 'mrs',  behavior: 'ipcidr',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-ipcidr.mrs?scki=v6.0.36' },
+  { name: 'scki-fused-010-ad-residual', target: 'reject', format: 'yaml', behavior: 'classical', url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-residual.yaml?scki=v6.0.36' },
+  // ↑↑↑ 新增结束
   { name: 'googlefcm_6',        target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleFCM.yaml' },
   { name: 'googlefcm_list',     target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/GoogleFCM.list' },
   { name: 'googlecn_7',         target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleCN.yaml' },
@@ -471,6 +476,11 @@ const RULE_SET_LIST = [
   { name: 'chinacompanyip_38',  target: 'direct', format: 'yaml', behavior: 'ipcidr', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ChinaCompanyIp.yaml' },
   { name: 'chinacompanyip_list', target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaCompanyIp.list' },
   { name: 'download_39',        target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Download.list' },
+  // ↓↓↓ 新增：广告拦截 · 后置轮（残余广告补充拦截）
+  { name: 'scki-fused-016-ad-domain',   target: 'reject', format: 'mrs',  behavior: 'domain',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-domain.mrs?scki=v6.0.36' },
+  { name: 'scki-fused-016-ad-ipcidr',   target: 'reject', format: 'mrs',  behavior: 'ipcidr',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-ipcidr.mrs?scki=v6.0.36' },
+  { name: 'scki-fused-016-ad-residual', target: 'reject', format: 'yaml', behavior: 'classical', url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-residual.yaml?scki=v6.0.36' },
+  // ↑↑↑ 新增结束
   { name: 'adobe_40',           target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/adobe.list' },
   { name: 'idm_41',             target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list' },
 ];
