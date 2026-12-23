@@ -1,3 +1,16 @@
+/* ============================ 来源声明 ============================ */
+// 本脚本为自用 FlClash / mihomo 覆写脚本（分组与规则集为自用整理），其中两块第三方实现原样保留并在此标注来源：
+//
+// 1) 垃圾节点屏蔽规则（JUNK_PATTERNS / JUNK_SERVERS / isJunkProxyName / isJunkProxy）
+//    来源：H°21 — Concord 内核订阅覆写脚本（垃圾节点屏蔽部分）
+//    https://raw.githubusercontent.com/h962123089-bot/moxing/main/H°21.js
+//
+// 2) 广告拦截融合规则集（scki-fused-010-ad-* / scki-fused-016-ad-*，domain.mrs + ipcidr.mrs + residual.yaml）
+//    来源：Smart-Config-Kit 的 FlClash(mihomo).js（MIHOMO_FUSED_RULE_PROVIDERS / MIHOMO_FUSED_RULES）
+//    https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/Mihomo内核系/FlClash/FlClash(mihomo).js
+//    规则数据：https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/
+/* ================================================================ */
+
 /* ============================ 自定义设置 ============================ */
 
 // 节点测速参数
@@ -49,7 +62,7 @@ const ruleOptionsEnable = {
   [FALLBACK_GROUP_NAME]: false, // 创建 故障转移 组
   自动测速数量限制: false,       // 随机抽取指定数量的节点测速（false = 测全部）
   广告拦截: true,               // 启用广告拦截规则集
-  过滤信息节点: false,          // 过滤剩余流量/套餐到期等假节点
+  过滤信息节点: false,          // 过滤信息节点 / 广告 / 失效 / 分隔行等垃圾节点（false = 不过滤）
   节点倍率动态分组: true,       // 按倍率拆子组
   倍率分组自动测速: true,       // 倍率子组自动测速
   地区动态分组: false,          // 按地区拆子组
@@ -77,9 +90,6 @@ const AUTO_SELECT_MAX_NODES =
     ? Math.floor(AUTO_SELECT_MAX_NODES_SETTING)
     : 200;
 
-// 信息节点识别正则
-const INFO_PROXY_REGEX = /^\s*(剩余流量|距离下次重置剩余|套餐到期)/;
-
 // 内核保留策略名，节点不能同名
 const RESERVED_PROXY_NAMES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL']);
 
@@ -90,6 +100,96 @@ const MANUAL_DIRECT_RULE_SET = {
   path: './ruleset/manual_direct.txt',
   interval: 3600,
 };
+
+/* ============================ 垃圾节点屏蔽 ============================ */
+// 来源：H°21 — Concord 内核订阅覆写脚本（JUNK_PATTERNS / JUNK_SERVERS / isUsableNode 中的垃圾判定部分）
+//   https://raw.githubusercontent.com/h962123089-bot/moxing/main/H°21.js
+//
+// 只匹配明确的信息行 / 广告引流 / 失效公告 / 分隔标题，避免误杀。
+// 例：「香港不限流量」「日本流量优化」「新加坡更新版」「试用节点」都是正常节点，不会被过滤。
+// 本模块由 ruleOptionsEnable.过滤信息节点 开关控制（默认 false = 不过滤）。
+
+const JUNK_PATTERNS = [
+  // 剩余/已用流量、套餐信息
+  /剩余\s*(流量|時間|时间)?\s*[:：]?\s*[\d.]+\s*(gb|tb|mb|g|t)\b/i,
+  /(剩余|剩餘)(流量|時間|时间)/, /(流量)(剩余|剩餘|已用|用完|不足)/,
+  /(已用|總計|总计|总量|總量)(流量)?\s*[:：]?\s*[\d.]+\s*(gb|tb|mb|g|t)?\b/i,
+  /套餐(到期|剩余|剩餘|信息|流量|过期|過期)/, /流量重置\s*(剩余|剩餘|时间|時間|日期|日|[:：]|\d)/, /流量(包剩余|包剩餘)/, /重置(时间|時間|日期)/,
+  // 距离下次重置剩余/下次重置/重置剩余（信息行；正常节点名不会带「下次重置」）
+  /(距离|距離|距)?\s*(下次|下一次)\s*(流量)?\s*重置/, /重置\s*(剩余|剩餘)/,
+  /(距离|距離|距)\s*[^，。]{0,6}重置\s*(剩余|剩餘|还有|還有)?\s*[:：]?\s*\d/,
+  /重置日\s*[:：]/, /\d+\s*(号|號|日)\s*重置/, /重置流量/,
+  /\b(next\s+reset|reset\s+in|days?\s+(until|to)\s+reset)\b/i,
+  // 同类信息行：距离到期/到期剩余/剩余天数/有效期剩余
+  /(距离|距離|距)\s*(套餐|订阅|訂閱)?\s*(到期|过期|過期|失效)/, /(到期|过期|過期)\s*(剩余|剩餘)/,
+  /(剩余|剩餘)\s*(天数|天數)\s*[:：]?\s*\d/, /(有效期|套餐)\s*(剩余|剩餘)/,
+  /\b(remaining|used|total)\s+(traffic|data|bandwidth)\b/i,
+  /^(traffic|expire|expiry|used|remaining|total)\s*[:：]/i,
+  /\b(traffic|data)\s+(remaining|used|left)\b/i,
+  // 到期/过期/失效
+  /(到期|过期|過期)(时间|時間|日期|日)?\s*[:：]?\s*20\d\d/, /(到期|过期|過期)(时间|時間|日期|日)?\s*[:：]\s*\d/, /(套餐|订阅|訂閱|账号|帳號)(到期|过期|過期)/,
+  /(已|已经|已經)(到期|过期|過期|失效|下线|下線)/, /有效期(至|到|截止)/,
+  /\b(expir(e|es|ed|y|ation)|valid\s+until)\b\s*[:：]?\s*\d/i,
+  // 官网/网址/防失联/订阅链接
+  /(官方|最新|备用|備用|防失联|防失聯)(网站|網站|网址|網址|地址|域名|链接|連結)/,
+  /(官网|官網)(地址|链接|連結|域名|网址|網址)?\s*[:：]?\s+(https?:\/\/)?(www\.)?[\w-]+\.[a-z]{2,}/i,
+  /(官网|官網)(地址|链接|連結|域名)/, /(订阅|訂閱)(链接|連結|地址|更新)/,
+  /(请|請)?(更新|刷新)(订阅|訂閱)/, /防失联|防失聯/, /(最新|备用|備用)(网址|網址|域名)/,
+  /\b(official\s+(website|site|url)|subscribe|subscription\s+(link|url|expired))\b/i,
+  // 名字里带网址的一律是引流行（官网:https://…、tg群：https://t.me/…），正常节点名不会带 URL
+  /https?:\/\//i, /\bwww\.[\w-]+\.[a-z]{2,}/i, /\bt\.me\//i, /\btelegram\.me\//i,
+  /(官网|官網|网址|網址|域名)\s*[:：]/,
+  // 社群引流：tg群/QQ群/微信群/交流群/官方频道（「香港群岛」这类地名不受影响，群后不能跟岛）
+  /(tg|telegram|电报|電報|qq|微信|vx|v信|官方|交流|用户|用戶|粉丝|粉絲)\s*(群(?!岛|島)|频道|頻道|channel)/i,
+  /(群聊|加群|进群|進群|入群)/,
+  /(tg|telegram|电报|電報|频道|頻道|群组|群組)\s*[:：]?\s*@[\w]{3,}/i, /^\s*@[\w]{3,}\s*$/,
+  /^\s*流量\s*[:：]/, /^\s*[【\[][^】\]]*(节点|節點|专线|專線|线路|線路|地区|地區)[】\]]\s*$/,
+  // 分隔行/分区标题：-----VIP CN-国内免流区-----、===香港节点===、***专线区***
+  /^\s*[-=_~*#+]{2,}.*[-=_~*#+]{2,}\s*$/,
+  /^\s*[-=_~*]{3,}\s*\S/, /\S\s*[-=_~*]{3,}\s*$/,
+  /(免流区|专区|專區|分区|分區|分组|分組|节点区|節點區|线路区|線路區)\s*[-=_~*]*$/,
+  // VIP 分隔/标题行：VIP、【VIP】、VIP专区、VIP CN-国内免流区 等
+  // 正常 VIP 节点保留，如「香港 VIP 01」「VIP专线-日本01」「[VIP] 新加坡 02」
+  /^\s*[-=_~*#+【\[(（]*\s*vip\s*(专区|專區|免流区|分区|分區|节点区|節點區|线路区|線路區|专线区|專線區|用户区|用戶區|会员区|會員區|节点|節點|线路|線路|专线|專線|会员|會員|用户|用戶|套餐|区|區)?\s*[-=_~*#+】\])）]*$/i,
+  /\bvip\b[^\n]*(免流区|专区|專區|分区|分區|节点区|節點區|线路区|線路區|专线区|專線區)/i,
+  /(免流区|专区|專區|分区|分區|节点区|節點區|线路区|線路區|专线区|專線區)[^\n]*\bvip\b/i,
+  /\bvip\s*(专区|專區|免流区|分区|分區|区|區)(?![\u4e00-\u9fff])/i,
+  // 广告/推广/购买续费/客服引流
+  /(广告|廣告)(推广|推廣|招商|位)/, /(推广|推廣)(广告|廣告|链接|連結)/, /招商(代理|加盟)?/,
+  /(立即|点击|點擊)(购买|購買|续费|續費|充值)/, /(购买|購買|续费|續費|充值)(地址|链接|連結|优惠|優惠)/,
+  /(限时|限時|优惠|優惠)(活动|活動|套餐)/, /(联系|聯繫|添加)(客服|微信|qq|tg|telegram)/i,
+  /(客服|售后|售後)\s*(qq|微信|tg|telegram|[:：])/i, /(加入|进|進)(tg|telegram)?\s*(群|频道|頻道)/i,
+  /\b(advertisement|promotion|buy\s+now|renew\s+now|customer\s+service)\b/i,
+  // 公告通知/维护失效（明确不可用）
+  /(重要|维护|維護|系统|系統)?(公告|通知)\s*[:：]/, /^(公告|通知|维护|維護)([:：]|$)/,
+  /(节点|節點)(维护|維護|故障|失效|下线|下線|不可用)/, /(维护|維護)中\s*[:：]?$/,
+  // 纯信息占位：只有日期、只有流量数字、只有网址
+  /^\s*\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\s*$/, /^\s*[\d.]+\s*(gb|tb|mb)\s*$/i,
+  /^\s*(https?:\/\/)?(www\.)?[\w-]+\.(com|net|org|xyz|top|vip|cc|io|me)\s*$/i,
+];
+
+// 明显不可用的占位服务器（来源同上：H°21.js）
+const JUNK_SERVERS = new Set([
+  'example.com', 'example.org', 'your-server', 'your_server',
+  '127.0.0.1', '0.0.0.0', '::1', 'localhost',
+]);
+
+// 判定节点名是否命中垃圾规则（只做匹配，不改动节点原名）
+function isJunkProxyName(name) {
+  const n = String(name || '')
+    .replace(/[\u200b-\u200f\ufeff\u00ad]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!n) return true;
+  return JUNK_PATTERNS.some((re) => re.test(n));
+}
+
+// 名字或服务器命中都算垃圾节点
+function isJunkProxy(p) {
+  if (!p || typeof p.name !== 'string') return true;
+  if (typeof p.server === 'string' && JUNK_SERVERS.has(p.server.trim().toLowerCase())) return true;
+  return isJunkProxyName(p.name);
+}
 
 /* ============================ 工具函数 ============================ */
 
@@ -281,7 +381,12 @@ function main(config) {
   }
 
   const valid = raw.filter((p) => p && typeof p.name === 'string');
-  const filtered = ruleOptionsEnable.过滤信息节点 !== false ? valid.filter((p) => !INFO_PROXY_REGEX.test(p.name)) : valid;
+  // 过滤信息节点开关：默认 false（不过滤）；开启后过滤 信息行 / 广告引流 / 失效公告 / 分隔标题 / 垃圾服务器
+  const enableJunkFilter = ruleOptionsEnable.过滤信息节点 !== false;
+  const filtered = enableJunkFilter ? valid.filter((p) => !isJunkProxy(p)) : valid;
+  if (enableJunkFilter && valid.length !== filtered.length) {
+    console.log(`[代理脚本] 垃圾节点屏蔽：过滤 ${valid.length - filtered.length} 个节点（剩余 ${filtered.length}）`);
+  }
 
   const reserved = new Set([MAIN_GROUP_NAME, ADBLOCK_GROUP_NAME, FINAL_GROUP_NAME, RATIO_GROUP_NAME, NO_RATIO_GROUP_NAME, AUTO_GROUP_NAME, FALLBACK_GROUP_NAME, SEPARATOR_GROUP_NAME, SEPARATOR_GROUP_NAME_2, REGION_OVERVIEW_GROUP_NAME, REGION_OTHER_GROUP_NAME]);
   const proxies = dedupeProxies(filtered).filter((p) => {
@@ -404,9 +509,13 @@ function main(config) {
   return config;
 }
 
-/* ============================ 规则集清单（六扇门订阅.yaml） ============================ */
+/* ============================ 规则集清单 ============================ */
 // target: direct=DIRECT / proxy=🚀 节点选择 / reject=🚫 广告拦截
 // format: text=.list 纯文本 / yaml=.yaml 结构（已全部显式写出）/ mrs= Mihomo 二进制规则集
+//
+// 其中 scki-fused-* 广告拦截条目来源：
+// Smart-Config-Kit FlClash(mihomo).js
+// https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/Mihomo内核系/FlClash/FlClash(mihomo).js
 const RULE_SET_LIST = [
   { name: 'playstore_0',        target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list' },
   { name: 'cfnat_1',            target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list' },
@@ -414,11 +523,11 @@ const RULE_SET_LIST = [
   { name: 'unban_3',            target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list' },
   { name: 'banad_4',            target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list' },
   { name: 'banprogramad_5',     target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list' },
-  // ↓↓↓ 新增：广告拦截 · 前置轮（Smart-Config-Kit 融合规则集）
+  // ↓↓↓ 广告拦截 · 前置轮（来源：Smart-Config-Kit / FlClash(mihomo).js 的 scki-fused-010-ad-* 融合规则集）
   { name: 'scki-fused-010-ad-domain',   target: 'reject', format: 'mrs',  behavior: 'domain',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-domain.mrs?scki=v6.0.36' },
   { name: 'scki-fused-010-ad-ipcidr',   target: 'reject', format: 'mrs',  behavior: 'ipcidr',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-ipcidr.mrs?scki=v6.0.36' },
   { name: 'scki-fused-010-ad-residual', target: 'reject', format: 'yaml', behavior: 'classical', url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-residual.yaml?scki=v6.0.36' },
-  // ↑↑↑ 新增结束
+  // ↑↑↑ 广告拦截前置轮结束
   { name: 'googlefcm_6',        target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleFCM.yaml' },
   { name: 'googlefcm_list',     target: 'proxy',  format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/GoogleFCM.list' },
   { name: 'googlecn_7',         target: 'proxy',  format: 'yaml', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleCN.yaml' },
@@ -476,11 +585,11 @@ const RULE_SET_LIST = [
   { name: 'chinacompanyip_38',  target: 'direct', format: 'yaml', behavior: 'ipcidr', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ChinaCompanyIp.yaml' },
   { name: 'chinacompanyip_list', target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaCompanyIp.list' },
   { name: 'download_39',        target: 'direct', format: 'text', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Download.list' },
-  // ↓↓↓ 新增：广告拦截 · 后置轮（残余广告补充拦截）
+  // ↓↓↓ 广告拦截 · 后置轮（来源：Smart-Config-Kit / FlClash(mihomo).js 的 scki-fused-016-ad-* 融合规则集）
   { name: 'scki-fused-016-ad-domain',   target: 'reject', format: 'mrs',  behavior: 'domain',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-domain.mrs?scki=v6.0.36' },
   { name: 'scki-fused-016-ad-ipcidr',   target: 'reject', format: 'mrs',  behavior: 'ipcidr',    url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-ipcidr.mrs?scki=v6.0.36' },
   { name: 'scki-fused-016-ad-residual', target: 'reject', format: 'yaml', behavior: 'classical', url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-residual.yaml?scki=v6.0.36' },
-  // ↑↑↑ 新增结束
+  // ↑↑↑ 广告拦截后置轮结束
   { name: 'adobe_40',           target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/adobe.list' },
   { name: 'idm_41',             target: 'reject', format: 'text', url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/main/Clash/IDM.list' },
 ];
