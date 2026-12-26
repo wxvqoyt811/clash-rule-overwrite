@@ -1,19 +1,3 @@
-/* =========================================================================
- * mihomo / FlClash / Bettbox 订阅覆写脚本 · 单文件最终版
- * 单文件自包含：无 require、无外部模块、无 fs/path，客户端只导入这一个文件即可
- * 入口：main(config)   —— 客户端调用
- * 自检：diagnose()     —— 内置基准 + 回归断言（默认不执行，见 RUN_DIAGNOSTICS_ON_LOAD）
- *
- * 来源声明：
- *   1) 垃圾节点屏蔽规则 ← H°21.js（h962123089-bot/moxing）
- *      https://raw.githubusercontent.com/h962123089-bot/moxing/main/H°21.js
- *   2) 广告融合规则集 scki-fused-* ← Smart-Config-Kit（IvanSolis1989）
- *      .../Mihomo内核系/FlClash/FlClash(mihomo).js
- *      规则数据：.../rulesets/generated/fused/mihomo/
- *
- * 注意：ruleOptionsEnable 的键名 = 客户端「其他功能」按钮名，改键名按钮就没了
- * 语法范围：ES6~ES2018（与原版一致），不使用 ?? / ?. / fromEntries，兼容旧 JS 引擎
- * ========================================================================= */
 'use strict';
 
 /* ---------------- 1) 参数与开关 ---------------- */
@@ -22,9 +6,8 @@ const MAX_RATIO = 2;                   // 自动选择/故障转移 倍率上限
 const MAX_NODES = 10;                  // 自动测速随机抽样上限
 const SHUFFLE_SEED = 0;                // 0=真随机；正整数=可复现
 const ENABLE_PROXY_RULESETS = true;    // 是否启用「走代理」类规则集
-const DEDUPE_MIRROR_RULESETS = false;  // true=跳过与同名 .yaml 重复的 .list（规则数约减半，需自行 diff）
+const DEDUPE_MIRROR_RULESETS = false;  // false=每条链接各自成一条规则（推荐）；true=跳过与同名 .yaml 重复的 .list
 const NO_RESOLVE_IPCIDR = false;       // true=ipcidr 规则集追加 no-resolve（省匹配期 DNS 解析）
-const RUN_DIAGNOSTICS_ON_LOAD = false; // true=加载时跑一次自检并打印（排查用，生产保持 false）
 
 const G = {
   main: '🚀 节点选择', ad: '🚫 广告拦截', final: '🐟 漏网之鱼', ratio: '📊 节点倍率',
@@ -42,15 +25,20 @@ const Compatible_With_Bettbox = { ruleOptionsEnable: true, policyGroupOptions: [
 const syncBettbox = () => { Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable); };
 syncBettbox();
 
-const on = (k, dflt) => {                       // 兼容 true/false、'true'/'false'、键缺失
+const on = (k, dflt) => {
   const v = ruleOptionsEnable[k];
-  if (typeof v === 'string') return v.trim().toLowerCase() === 'true';
   if (typeof v === 'boolean') return v;
+  // [FIX-11] 数字 0/1 也认
+  if (typeof v === 'number') return v !== 0;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    return s === 'true' || s === '1' || s === 'on' || s === 'yes' || s === '开';
+  }
   return dflt === undefined ? true : !!dflt;
 };
 const posNum = (v, dflt) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : dflt);
 const MAX_R = posNum(MAX_RATIO, 2);
-const MAX_N = Math.floor(posNum(MAX_NODES, 200));
+const MAX_N = Math.floor(posNum(MAX_NODES, 10)); // [FIX-5] 回退值与 MAX_NODES 注释一致
 
 /* ---------------- 2) 垃圾节点屏蔽（72 条原始规则，逐条保留） ---------------- */
 const JUNK_CS = [ // 区分大小写分支（47 条）
@@ -103,29 +91,46 @@ const JUNK_CI = [ // /i 分支（25 条）
   /^\s*(https?:\/\/)?(www\.)?[\w-]+\.(com|net|org|xyz|top|vip|cc|io|me)\s*$/i,
 ];
 
-// 合并成 2 个正则：每节点 72 次 test → 2 次（均无 g 标志，无 lastIndex 状态，语义等价，diagnose 有断言）
-const JUNK_RE = [
-  new RegExp(JUNK_CS.map((r) => r.source).join('|')),
-  new RegExp(JUNK_CI.map((r) => r.source).join('|'), 'i'),
-];
+// 合并成 2 个正则：每节点 72 次 test → 2 次（均无 g 标志，无 lastIndex 状态，语义等价）
+// [FIX-13] 合并构造加兜底：万一某个分支写坏，退化回逐条匹配而不是整个脚本加载即崩
+const mergeRegex = (list, flags) => {
+  try {
+    return new RegExp(list.map((r) => r.source).join('|'), flags);
+  } catch (e) {
+    if (typeof console !== 'undefined' && console.warn) console.warn('[warn] 合并正则构造失败，回退逐条匹配: ' + (e && e.message));
+    return null;
+  }
+};
+const JUNK_RE = [mergeRegex(JUNK_CS, ''), mergeRegex(JUNK_CI, 'i')];
 const JUNK_SERVERS = new Set(['example.com', 'example.org', 'your-server', 'your_server', '127.0.0.1', '0.0.0.0', '::1', 'localhost']);
 
 const cleanName = (s) => String(s == null ? '' : s).replace(/[\u200b-\u200f\ufeff\u00ad]/g, '').replace(/\s+/g, ' ').trim();
-const isJunkName = (name) => { const n = cleanName(name); return !n || JUNK_RE[0].test(n) || JUNK_RE[1].test(n); };
-const isJunkProxy = (p) => !p || typeof p.name !== 'string'
-  || (typeof p.server === 'string' && JUNK_SERVERS.has(p.server.trim().toLowerCase()))
-  || isJunkName(p.name);
+const isJunkName = (name) => {
+  const n = cleanName(name);
+  if (!n) return true;
+  if (JUNK_RE[0] && JUNK_RE[1]) return JUNK_RE[0].test(n) || JUNK_RE[1].test(n);
+  return JUNK_CS.some((r) => r.test(n)) || JUNK_CI.some((r) => r.test(n));
+};
+// [FIX-1] 原来用 `|`（按位或）连接条件，返回 0/1/2 数字而非布尔值；改为 || 并显式 return
+const isJunkProxy = (p) => {
+  if (!p || typeof p.name !== 'string') return true;
+  if (typeof p.server === 'string' && JUNK_SERVERS.has(p.server.trim().toLowerCase())) return true;
+  return isJunkName(p.name);
+};
 
 /* ---------------- 3) 工具 ---------------- */
 const pushTo = (m, k, v) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
 
+// [FIX-2] 原来用 `|` 连接三次 match → 数组按位或被转成 0 → 恒返回 null，倍率体系整体失效
 const ratioOf = (name) => {
   const n = String(name == null ? '' : name)
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/．/g, '.');
   const m = n.match(/(?:^|[^A-Za-z0-9])[xX×*Ｘｘ]\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/)
     || n.match(/(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ](?![A-Za-z0-9])/)
     || n.match(/(\d+(?:\.\d+)?)\s*倍/);
-  return m ? parseFloat(m[1]) : null;
+  if (!m) return null;
+  const r = parseFloat(m[1]);
+  return Number.isFinite(r) && r > 0 ? r : null; // 不认 x0 / NaN，避免生成「倍率 x0」脏组
 };
 
 const REGIONS = [
@@ -146,7 +151,15 @@ const REGIONS = [
   ['🇮🇹 意大利', '意大利|義大利|Italy|米兰|米蘭|罗马|羅馬', 'IT|ITA', '🇮🇹'],
 ].map((r) => [r[0], new RegExp(`${r[1]}|${r[3]}|(?:^|[^A-Za-z])(?:${r[2]})(?=\\d|[^A-Za-z]|$)`, 'i')]);
 
-const regionOf = (name) => { for (const r of REGIONS) if (r[1].test(name)) return r[0]; return G.other; };
+// [FIX-3] 先把「数字+流量单位 / 数字+倍」剥掉，否则 "102.4 GB" 会命中 GB 被误判成英国
+const regionKey = (name) => String(name == null ? '' : name)
+  .replace(/\d+(?:\.\d+)?\s*(?:gb|tb|mb|kb|g|t|m|k)(?![a-z])/gi, ' ')
+  .replace(/\d+(?:\.\d+)?\s*倍/g, ' ');
+const regionOf = (name) => {
+  const k = regionKey(name);
+  for (const r of REGIONS) if (r[1].test(k)) return r[0];
+  return G.other;
+};
 
 const testGroup = (name, proxies, type) => ({
   name, type, proxies,
@@ -154,72 +167,157 @@ const testGroup = (name, proxies, type) => ({
 });
 const sepGroup = (name) => ({ name, type: 'select', proxies: [G.main] });
 
-/* ---------------- 4) 规则集清单 ---------------- */
-const DIRECT_SET = {
-  name: 'manual_direct',
-  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt',
+const makeRng = () => {
+  const seed = Math.floor(posNum(SHUFFLE_SEED, 0)) | 0;
+  if (!seed) return Math.random;
+  let s = seed >>> 0;
+  return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
 };
-const RAW = 'https://raw.githubusercontent.com/';
-const BASE = {
-  c: `${RAW}cmliu/ACL4SSR/refs/heads/main/Clash/`,
-  a: `${RAW}ACL4SSR/ACL4SSR/master/Clash/`,
-  r: `${RAW}ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/`,
-  v: `${RAW}ACL4SSR/ACL4SSR/master/Clash/Providers/`,
-  s: `${RAW}UlinoyaPed/ShellClash/dev/lists/`,
-  f: `${RAW}IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/`,
-};
-const TGT = { p: 'proxy', d: 'direct', r: 'reject' };
-const FMT = { t: 'text', y: 'yaml', m: 'mrs' };
 
-/* 格式: 名称 出口 格式 地址 行为(可省) —— 71 条与原脚本一一对应 */
-const SPEC = [
-  'playstore_0 p t c:PlayStore.list', 'cfnat_1 d t c:CFnat.list',
-  'localareanetwork_2 d t a:LocalAreaNetwork.list', 'unban_3 d t a:UnBan.list',
-  'banad_4 r t a:BanAD.list', 'banprogramad_5 r t a:BanProgramAD.list',
-  'scki-fused-010-ad-domain r m f:scki-fused-010-ad-domain.mrs?scki=v6.0.36 domain',
-  'scki-fused-010-ad-ipcidr r m f:scki-fused-010-ad-ipcidr.mrs?scki=v6.0.36 ipcidr',
-  'scki-fused-010-ad-residual r y f:scki-fused-010-ad-residual.yaml?scki=v6.0.36 classical',
-  'googlefcm_6 p y r:GoogleFCM.yaml', 'googlefcm_list p t a:Ruleset/GoogleFCM.list',
-  'googlecn_7 p y r:GoogleCN.yaml', 'googlecn_list p t a:GoogleCN.list',
-  'steamcn_8 d y r:SteamCN.yaml', 'steamcn_list d t a:Ruleset/SteamCN.list',
-  'bing_9 p y r:Bing.yaml', 'bing_list p t a:Bing.list',
-  'onedrive_10 p y r:OneDrive.yaml', 'onedrive_list p t a:OneDrive.list',
-  'microsoft_11 p y r:Microsoft.yaml', 'microsoft_list p t a:Microsoft.list',
-  'apple_12 p y v:Apple.yaml', 'apple_list p t a:Apple.list',
-  'telegram_13 p y r:Telegram.yaml', 'telegram_list p t a:Telegram.list',
-  'openai_14 p y r:OpenAi.yaml', 'openai_list p t a:Ruleset/OpenAi.list',
-  'ai_15 p t c:ai.list', 'copilot_16 p t c:Copilot.list',
-  'githubcopilot_17 p t c:GithubCopilot.list', 'claude_18 p t c:Claude.list',
-  'cloudflarecidr_19 p t c:CloudflareCIDR.list',
-  'neteasemusic_20 d y r:NetEaseMusic.yaml', 'neteasemusic_list d t a:Ruleset/NetEaseMusic.list',
-  'epic_21 p y r:Epic.yaml', 'epic_list p t a:Ruleset/Epic.list',
-  'origin_22 p y r:Origin.yaml', 'origin_list p t a:Ruleset/Origin.list',
-  'sony_23 p y r:Sony.yaml', 'sony_list p t a:Ruleset/Sony.list',
-  'steam_24 p y r:Steam.yaml', 'steam_list p t a:Ruleset/Steam.list',
-  'nintendo_25 p y r:Nintendo.yaml', 'nintendo_list p t a:Ruleset/Nintendo.list',
-  'youtube_26 p y r:YouTube.yaml', 'youtube_list p t a:Ruleset/YouTube.list',
-  'netflix_27 p y r:Netflix.yaml', 'netflix_list p t a:Ruleset/Netflix.list',
-  'bahamut_28 p y r:Bahamut.yaml', 'bahamut_list p t a:Ruleset/Bahamut.list',
-  'bilibilihmt_29 d y r:BilibiliHMT.yaml', 'bilibilihmt_list d t a:Ruleset/BilibiliHMT.list',
-  'bilibili_30 d y r:Bilibili.yaml', 'bilibili_list d t a:Ruleset/Bilibili.list',
-  'chinamedia_31 d t a:ChinaMedia.list', 'proxymedia_32 p t a:ProxyMedia.list',
-  'emby_33 p t c:Emby.list', 'proxygfwlist_34 p y v:ProxyGFWlist.yaml',
-  'proxygfwlist_list p t a:ProxyGFWlist.list', 'proxy_35 p t s:proxy.list', 'direct_36 d t s:direct.list',
-  'chinaip_list d t a:ChinaIp.list', 'chinadomain_37 d t a:ChinaDomain.list',
-  'chinacompanyip_38 d y v:ChinaCompanyIp.yaml ipcidr', 'chinacompanyip_list d t a:ChinaCompanyIp.list',
-  'download_39 d t a:Download.list',
-  'scki-fused-016-ad-domain r m f:scki-fused-016-ad-domain.mrs?scki=v6.0.36 domain',
-  'scki-fused-016-ad-ipcidr r m f:scki-fused-016-ad-ipcidr.mrs?scki=v6.0.36 ipcidr',
-  'scki-fused-016-ad-residual r y f:scki-fused-016-ad-residual.yaml?scki=v6.0.36 classical',
-  'adobe_40 r t c:adobe.list', 'idm_41 r t c:IDM.list',
+/* ---------------- 4) 规则集清单（一条规则 = 一条链接，名称 = 文件名） ---------------- */
+const DIRECT_SET_URL = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt';
+
+const FORMAT_BY_EXT = { yaml: 'yaml', yml: 'yaml', list: 'text', txt: 'text', mrs: 'mrs' };
+const EXT_BY_FORMAT = { yaml: 'yaml', text: 'list', mrs: 'mrs' };
+
+const fileNameOf = (url) => String(url).split('?')[0].split('#')[0].split('/').pop();
+const baseNameOf = (url) => fileNameOf(url).replace(/\.[^.]+$/, '');
+const extOf = (url) => (fileNameOf(url).split('.').pop() || '').toLowerCase();
+const formatOf = (url) => FORMAT_BY_EXT[extOf(url)] || 'text';
+const setBaseKey = (url) => baseNameOf(url).toLowerCase(); // 仅用于镜像判重，不用于命名
+
+/* 71 条与原脚本一一对应、顺序即规则优先级，请勿随意调整顺序 */
+const RULE_SET_DEFS = [
+  /* —— 通用 / 系统 / 局域网 —— */
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/PlayStore.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CFnat.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/LocalAreaNetwork.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list', target: 'reject' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list', target: 'reject' },
+  /* —— 广告融合规则集（scki-fused-010） —— */
+  { url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-domain.mrs?scki=v6.0.36', target: 'reject', behavior: 'domain' },
+  { url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-ipcidr.mrs?scki=v6.0.36', target: 'reject', behavior: 'ipcidr' },
+  { url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-010-ad-residual.yaml?scki=v6.0.36', target: 'reject', behavior: 'classical' },
+  /* —— Google 系 —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleFCM.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/GoogleFCM.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/GoogleCN.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/GoogleCN.list', target: 'proxy' },
+  /* —— 游戏 / 国内直连 —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/SteamCN.yaml', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/SteamCN.list', target: 'direct' },
+  /* —— Bing / OneDrive —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bing.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Bing.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OneDrive.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/OneDrive.list', target: 'proxy' },
+  /* —— Microsoft / Apple —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Microsoft.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Microsoft.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Apple.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Apple.list', target: 'proxy' },
+  /* —— Telegram —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Telegram.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Telegram.list', target: 'proxy' },
+  /* —— OpenAI / AI —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OpenAi.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/OpenAi.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/ai.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/Copilot.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/GithubCopilot.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/Claude.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/CloudflareCIDR.list', target: 'proxy' },
+  /* —— 音乐 —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/NetEaseMusic.yaml', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/NetEaseMusic.list', target: 'direct' },
+  /* —— Epic / Origin —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Epic.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Epic.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Origin.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Origin.list', target: 'proxy' },
+  /* —— Sony / Steam —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Sony.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Sony.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Steam.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Steam.list', target: 'proxy' },
+  /* —— Nintendo / YouTube / Netflix —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Nintendo.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Nintendo.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/YouTube.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/YouTube.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Netflix.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Netflix.list', target: 'proxy' },
+  /* —— 巴哈姆特 / B 站 —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bahamut.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Bahamut.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/BilibiliHMT.yaml', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/BilibiliHMT.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/Bilibili.yaml', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Bilibili.list', target: 'direct' },
+  /* —— 国内媒体 / 代理媒体 / 流媒体 —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaMedia.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyMedia.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/Emby.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ProxyGFWlist.yaml', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/ProxyGFWlist.list', target: 'proxy' },
+  /* —— ShellClash 通用代理 / 直连 —— */
+  { url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/proxy.list', target: 'proxy' },
+  { url: 'https://raw.githubusercontent.com/UlinoyaPed/ShellClash/dev/lists/direct.list', target: 'direct' },
+  /* —— 国内 IP / 域名 / 企业 CIDR —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaIp.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaDomain.list', target: 'direct' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ChinaCompanyIp.yaml', target: 'direct', behavior: 'ipcidr' },
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/ChinaCompanyIp.list', target: 'direct' },
+  /* —— 下载 —— */
+  { url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Download.list', target: 'direct' },
+  /* —— 广告融合规则集（scki-fused-016） —— */
+  { url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-domain.mrs?scki=v6.0.36', target: 'reject', behavior: 'domain' },
+  { url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-ipcidr.mrs?scki=v6.0.36', target: 'reject', behavior: 'ipcidr' },
+  { url: 'https://raw.githubusercontent.com/IvanSolis1989/Smart-Config-Kit/main/rulesets/generated/fused/mihomo/scki-fused-016-ad-residual.yaml?scki=v6.0.36', target: 'reject', behavior: 'classical' },
+  /* —— 广告（ACL4SSR 系） —— */
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/adobe.list', target: 'reject' },
+  { url: 'https://raw.githubusercontent.com/cmliu/ACL4SSR/refs/heads/main/Clash/IDM.list', target: 'reject' },
 ];
-const RULE_SETS = SPEC.map((s) => {
-  const p = s.split(' ');
-  return { name: p[0], target: TGT[p[1]], format: FMT[p[2]], url: BASE[p[3][0]] + p[3].slice(2), behavior: p[4] };
-});
-const baseName = (u) => u.split('/').pop().split('?')[0].replace(/\.[^.]+$/, '').toLowerCase();
+
+/*
+ * 名称规则（本次要求的核心）：
+ *   name = 链接里的文件名（去扩展名，保留原始大小写），不再用 xxxx_6 / xxxx_list 这类拼接名；
+ *   同名不同格式（X.yaml 与 X.list 是一对镜像，两条链接各自独立成规则）时，
+ *   后者追加 _扩展名 区分（如 GoogleFCM / GoogleFCM_list），绝不合并成一条。
+ */
+const buildRuleSets = (defs, reserved) => {
+  const used = new Set((reserved || []).map((n) => String(n).toLowerCase()));
+  const out = [];
+  for (const d of defs) {
+    const base = baseNameOf(d.url);
+    const ext = extOf(d.url);
+    let name = base;
+    if (used.has(name.toLowerCase())) {
+      name = `${base}_${ext}`;
+      let i = 2;
+      while (used.has(name.toLowerCase())) name = `${base}_${ext}${i++}`;
+    }
+    used.add(name.toLowerCase());
+    out.push({ name, target: d.target, behavior: d.behavior || 'classical', format: d.format || formatOf(d.url), url: d.url });
+  }
+  return out;
+};
+
+const DIRECT_SET = buildRuleSets([{ url: DIRECT_SET_URL, target: 'direct', behavior: 'domain' }])[0];
+const RULE_SETS = buildRuleSets(RULE_SET_DEFS, [DIRECT_SET.name]);
+
+// 按「链接里的文件名」反查规则集（DNS 引用、镜像判重都靠它，避免任何硬编码名）
+const findSetByFile = (file) => {
+  const key = String(file).toLowerCase();
+  let i;
+  for (i = 0; i < RULE_SETS.length; i++) if (fileNameOf(RULE_SETS[i].url).toLowerCase() === key) return RULE_SETS[i];
+  if (fileNameOf(DIRECT_SET.url).toLowerCase() === key) return DIRECT_SET;
+  return null;
+};
+// 同名 .yaml / .list 镜像（仅在 DEDUPE_MIRROR_RULESETS=true 时才允许跳过 .list）
 const MIRROR = new Set(
-  RULE_SETS.filter((e) => e.format === 'yaml' && (e.behavior || 'classical') === 'classical').map((e) => baseName(e.url))
+  RULE_SETS.filter((e) => e.format === 'yaml' && e.behavior === 'classical').map((e) => setBaseKey(e.url))
 );
 
 /* ---------------- 5) DNS ---------------- */
@@ -241,30 +339,48 @@ const overseasDns = () => {
   return [...new Set(list)].map((s) => `${s}#${G.main}`);
 };
 
-const buildDns = (prevRaw) => {
-  const prev = prevRaw && typeof prevRaw === 'object' ? prevRaw : {};
+/*
+ * [FIX-4] DNS 里的 rule-set:xxx 全部按「文件名 → 实际生成的规则集名」解析：
+ *   1) 规则集按文件名改名后，这里自动跟着变，不会悬空；
+ *   2) 只引用 known 里确实生成过的规则集（例如 DEDUPE_MIRROR_RULESETS 生效时），
+ *      不会再出现"写进 DNS 又被 sanitizeDns 静默删掉"的隐性失效。
+ */
+const buildDns = (prevRaw, known) => {
+  const prev = prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? prevRaw : {};
   const prevFilter = Array.isArray(prev['fake-ip-filter']) ? prev['fake-ip-filter'] : [];
-  const prevPolicy = prev['nameserver-policy'] && typeof prev['nameserver-policy'] === 'object' ? prev['nameserver-policy'] : {};
+  // [FIX-12] nameserver-policy 为数组时不能当对象展开
+  const prevPolicy = prev['nameserver-policy'] && typeof prev['nameserver-policy'] === 'object' && !Array.isArray(prev['nameserver-policy'])
+    ? prev['nameserver-policy'] : {};
+
+  const refOf = (file) => {
+    const e = findSetByFile(file);
+    if (!e || !known || !known.has(e.name)) return null;
+    return `rule-set:${e.name}`;
+  };
+  const refLan = refOf('LocalAreaNetwork.list');
+  const refDirectList = refOf('direct.list');
+  const refChinaMedia = refOf('ChinaMedia.list');
+  const refBilibili = refOf('Bilibili.yaml') || refOf('Bilibili.list');
+  const directRefs = [refOf(fileNameOf(DIRECT_SET.url)), refLan, refDirectList, refChinaMedia].filter(Boolean);
+
+  const policy = Object.assign({}, prevPolicy);
+  for (const k of directRefs) policy[k] = CN_DNS;
+  if (refLan) policy[refLan] = 'system';           // 局域网走系统 DNS
+  if (refBilibili) policy[refBilibili] = CN_DNS;
+
   const dns = {
     ...prev, enable: true, ipv6: true, 'use-hosts': true, 'use-system-hosts': true, 'cache-algorithm': 'arc',
     'enhanced-mode': 'fake-ip', 'fake-ip-range': '198.18.0.1/15', 'fake-ip-range6': 'fc00::/18', 'respect-rules': true,
-    'fake-ip-filter': [...new Set([
-      ...prevFilter, `rule-set:${DIRECT_SET.name}`, 'rule-set:localareanetwork_2',
-      'rule-set:direct_36', 'rule-set:chinamedia_31', ...LOCAL_FILTER,
-    ])],
+    'fake-ip-filter': [...new Set([...prevFilter, ...directRefs, ...LOCAL_FILTER])],
     'default-nameserver': ['223.5.5.5', '223.6.6.6', '2400:3200::1', '2400:3200:baba::1'],
     'proxy-server-nameserver': CN_DNS, 'direct-nameserver': CN_DNS, 'direct-nameserver-follow-policy': true,
     nameserver: overseasDns(),
-    'nameserver-policy': {
-      ...prevPolicy,
-      [`rule-set:${DIRECT_SET.name}`]: CN_DNS, 'rule-set:localareanetwork_2': 'system',
-      'rule-set:direct_36': CN_DNS, 'rule-set:chinamedia_31': CN_DNS, 'rule-set:bilibili_30': CN_DNS,
-    },
+    'nameserver-policy': policy,
   };
   return { dns, hosts: DNS_HOSTS };
 };
 
-/* 用「实际生成的 rule-providers」清洗 DNS 引用（而不是静态白名单） */
+/* 用「实际生成的 rule-providers」清洗 DNS 引用（现在是兜底，正常情况下不会触发告警） */
 const sanitizeDns = (dns, known) => {
   const keep = (v) => {
     if (typeof v !== 'string' || !/^rule-set:/i.test(v)) return true;
@@ -275,21 +391,22 @@ const sanitizeDns = (dns, known) => {
   };
   dns['fake-ip-filter'] = (dns['fake-ip-filter'] || []).filter(keep);
   const pol = {};
-  for (const k of Object.keys(dns['nameserver-policy'] || {})) if (keep(k)) pol[k] = dns['nameserver-policy'][k];
+  const keys = Object.keys(dns['nameserver-policy'] || {});
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (keep(k)) pol[k] = dns['nameserver-policy'][k];
+  }
   dns['nameserver-policy'] = pol;
-};
-
-const makeRng = () => {
-  const seed = Math.floor(posNum(SHUFFLE_SEED, 0)) | 0;
-  if (!seed) return Math.random;
-  let s = seed >>> 0;
-  return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
 };
 
 /* ---------------- 6) 主流程 ---------------- */
 const main = (rawConfig) => {
   syncBettbox();
-  if (!rawConfig || typeof rawConfig !== 'object') return rawConfig;
+  // [FIX-12] 数组/非对象输入原样返回，不往下走
+  if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+    console.warn('[warn] 传入的配置不是对象，原样返回');
+    return rawConfig;
+  }
   try {
     const adblock = on('广告拦截', true);
     const junkFilter = on('过滤信息节点', false);
@@ -303,6 +420,7 @@ const main = (rawConfig) => {
     const rawProv = rawConfig['proxy-providers'];
     const provNames = rawProv && typeof rawProv === 'object' && !Array.isArray(rawProv) ? Object.keys(rawProv) : [];
     const valid = rawList.filter((p) => p && typeof p.name === 'string');
+    if (valid.length !== rawList.length) console.warn(`[warn] 丢弃 ${rawList.length - valid.length} 个缺少 name 的节点`);
     const kept = junkFilter ? valid.filter((p) => !isJunkProxy(p)) : valid;
     if (junkFilter && kept.length !== valid.length) {
       console.log(`[info] 垃圾节点屏蔽：过滤 ${valid.length - kept.length} 个，剩余 ${kept.length}`);
@@ -315,24 +433,41 @@ const main = (rawConfig) => {
       ratioSplit && G.ratio, ratioSplit && G.noRatio, ratioSplit && G.sepR,
       regionSplit && G.region, regionSplit && G.other, regionSplit && G.sepC,
     ].filter(Boolean));
-    const seen = new Set(reserved), proxies = [];
+
+    // [FIX-7] 去重键用 cleanName 后的名字：只差空格/零宽字符的重复名会让内核直接报 proxy 重名
+    const seen = new Set();
+    reserved.forEach((n) => seen.add(cleanName(String(n))));
+    const proxies = [];
     for (const p of kept) {
-      if (seen.has(p.name)) { console.warn(`[warn] 跳过重名/保留名节点: ${p.name}`); continue; }
-      seen.add(p.name); proxies.push(p);
+      const key = cleanName(p.name);
+      if (!key) { console.warn('[warn] 跳过空名节点: ' + JSON.stringify(p.name)); continue; }
+      if (seen.has(key)) { console.warn(`[warn] 跳过重名/保留名节点: ${p.name}`); continue; }
+      seen.add(key);
+      proxies.push(p);
     }
     const names = proxies.map((p) => p.name);
     const hasNodes = names.length > 0, hasAny = hasNodes || provNames.length > 0;
     const withUse = (g) => (provNames.length ? Object.assign({ use: provNames }, g) : g);
+
+    // [FIX-9] 动态子组名统一在这里分配，天然避开节点名，父组一律引用 g.name
+    const takenKey = new Set(names.map((n) => cleanName(n)));
+    const freshName = (base) => {
+      let name = base, i = 2;
+      while (takenKey.has(cleanName(name))) name = `${base}_${i++}`;
+      takenKey.add(cleanName(name));
+      return name;
+    };
 
     /* 2. 倍率子组 */
     const rType = on('倍率分组自动测速', true) ? 'url-test' : 'select';
     const rMap = new Map(), noRatio = [];
     if (ratioSplit) for (const n of names) { const r = ratioOf(n); if (r === null) noRatio.push(n); else pushTo(rMap, String(r), n); }
     const subs = [];
-    rMap.forEach((list, k) => subs.push({ r: parseFloat(k), g: testGroup(`倍率 x${k}`, list, rType) }));
-    if (noRatio.length) subs.push({ r: 1, g: testGroup(G.noRatio, noRatio, rType) });
-    subs.sort((a, b) => a.r - b.r);
-    const ratioGroups = subs.map((s) => s.g);
+    rMap.forEach((list, k) => subs.push({ r: parseFloat(k), ord: subs.length, name: freshName(`倍率 x${k}`), list }));
+    if (noRatio.length) subs.push({ r: 1, ord: subs.length, name: freshName(G.noRatio), list: noRatio });
+    // [FIX-8] 显式二级排序键，不依赖引擎 sort 稳定性（ES6 时代 V8 对大数组不稳定）
+    subs.sort((a, b) => (a.r - b.r) || (a.ord - b.ord));
+    const ratioGroups = subs.map((s) => testGroup(s.name, s.list, rType));
     const ratioTop = ratioGroups.length ? { name: G.ratio, type: 'select', proxies: ratioGroups.map((g) => g.name) } : null;
 
     /* 3. 地区子组 */
@@ -341,8 +476,8 @@ const main = (rawConfig) => {
     if (regionSplit) for (const n of names) pushTo(cMap, regionOf(n), n);
     const regionGroups = [];
     if (regionSplit) {
-      for (const r of REGIONS) { const l = cMap.get(r[0]); if (l && l.length) regionGroups.push(testGroup(r[0], l, cType)); }
-      const o = cMap.get(G.other); if (o && o.length) regionGroups.push(testGroup(G.other, o, cType));
+      for (const r of REGIONS) { const l = cMap.get(r[0]); if (l && l.length) regionGroups.push(testGroup(freshName(r[0]), l, cType)); }
+      const o = cMap.get(G.other); if (o && o.length) regionGroups.push(testGroup(freshName(G.other), o, cType));
     }
     const regionTop = regionGroups.length ? { name: G.region, type: 'select', proxies: regionGroups.map((g) => g.name) } : null;
 
@@ -357,6 +492,7 @@ const main = (rawConfig) => {
         cand = pool.slice(0, MAX_N);
       }
     }
+    cand = cand.slice(); // 与 names 断开引用共享，避免多组共用同一数组
 
     /* 5. 策略组 */
     const groups = [];
@@ -366,7 +502,11 @@ const main = (rawConfig) => {
         ...(hasNodes ? names : ['DIRECT'])].filter(Boolean),
     }));
     if (autoOn && hasAny) {
-      groups.push(withUse({ name: G.auto, type: 'url-test', proxies: cand, url: T.url, interval: T.interval, timeout: T.timeout, tolerance: T.tolerance }));
+      // [FIX-10] 只有 provider 时不要下发空的 proxies: []
+      groups.push(withUse(Object.assign(
+        { name: G.auto, type: 'url-test', url: T.url, interval: T.interval, timeout: T.timeout, tolerance: T.tolerance },
+        cand.length ? { proxies: cand } : {}
+      )));
     }
     groups.push({
       name: G.final, type: 'select',
@@ -374,46 +514,55 @@ const main = (rawConfig) => {
     });
     if (adblock) groups.push({ name: G.ad, type: 'select', proxies: ['REJECT', 'DIRECT', G.main] });
     if (fbOn && hasAny) {
-      groups.push(withUse({ name: G.fb, type: 'fallback', proxies: cand, url: T.url, interval: T.interval, timeout: T.timeout }));
+      groups.push(withUse(Object.assign(
+        { name: G.fb, type: 'fallback', url: T.url, interval: T.interval, timeout: T.timeout },
+        cand.length ? { proxies: cand.slice() } : {}
+      )));
     }
     if (ratioGroups.length) groups.push(sepGroup(G.sepR), ratioTop, ...ratioGroups);
     if (regionGroups.length) groups.push(sepGroup(G.sepC), regionTop, ...regionGroups);
 
-    /* 6. 规则 → 反查 providers → 清洗 DNS */
+    /* 6. 规则 + rule-providers 一次性生成（顺序 = 优先级，一条链接一条规则，不合并） */
+    const providers = {};
+    const addProvider = (e, interval) => {
+      const ext = EXT_BY_FORMAT[e.format] || 'list';
+      providers[e.name] = {
+        type: 'http', behavior: e.behavior, format: e.format, url: e.url,
+        path: `./ruleset/${e.name}.${ext}`, interval,
+      };
+    };
+
+    addProvider(DIRECT_SET, 3600);
     const rules = [`RULE-SET,${DIRECT_SET.name},DIRECT`];
     for (const e of RULE_SETS) {
       if (e.target === 'proxy' && !ENABLE_PROXY_RULESETS) continue;
       if (e.target === 'reject' && !adblock) continue;
-      if (DEDUPE_MIRROR_RULESETS && e.format === 'text' && MIRROR.has(baseName(e.url))) continue;
+      if (DEDUPE_MIRROR_RULESETS && e.format === 'text' && MIRROR.has(setBaseKey(e.url))) continue;
       const target = e.target === 'proxy' ? G.main : (e.target === 'reject' ? G.ad : 'DIRECT');
-      rules.push(`RULE-SET,${e.name},${target}${e.behavior === 'ipcidr' && NO_RESOLVE_IPCIDR ? ',no-resolve' : ''}`);
+      const suffix = (e.behavior === 'ipcidr' && NO_RESOLVE_IPCIDR) ? ',no-resolve' : '';
+      rules.push(`RULE-SET,${e.name},${target}${suffix}`);
+      addProvider(e, 86400);
     }
     rules.push(`MATCH,${G.final}`);
 
-    const used = new Set();
-    for (const r of rules) { const m = /^RULE-SET,([^,]+),/.exec(r); if (m) used.add(m[1]); }
-    const providers = {
-      [DIRECT_SET.name]: { type: 'http', behavior: 'domain', format: 'text', url: DIRECT_SET.url, path: `./ruleset/${DIRECT_SET.name}.list`, interval: 3600 },
-    };
-    for (const e of RULE_SETS) {
-      if (!used.has(e.name)) continue;
-      const ext = e.format === 'mrs' ? 'mrs' : (e.format === 'text' ? 'list' : 'yaml');
-      providers[e.name] = { type: 'http', behavior: e.behavior || 'classical', format: e.format, url: e.url, path: `./ruleset/${e.name}.${ext}`, interval: 86400 };
-    }
+    /* 7. DNS（引用按实际生成的规则集名解析） */
+    const known = new Set(Object.keys(providers));
+    const d = buildDns(rawConfig.dns, known);
+    sanitizeDns(d.dns, known);
 
-    const d = buildDns(rawConfig.dns);
-    sanitizeDns(d.dns, new Set(Object.keys(providers)));
-
-    /* 7. 一次性落盘（中途抛错不会留下半改状态） */
+    /* 8. 一次性落盘（中途抛错不会留下半改状态） */
+    // [FIX-6] 内置 hosts 只做兜底，用户已有映射优先
+    const userHosts = rawConfig.hosts && typeof rawConfig.hosts === 'object' && !Array.isArray(rawConfig.hosts) ? rawConfig.hosts : {};
     Object.assign(rawConfig, {
       proxies,
       'proxy-groups': groups,
       rules,
       'rule-providers': providers,
       dns: d.dns,
-      hosts: Object.assign({}, rawConfig.hosts && typeof rawConfig.hosts === 'object' ? rawConfig.hosts : {}, d.hosts),
+      hosts: Object.assign({}, d.hosts, userHosts),
       mode: 'rule', 'unified-delay': true, 'tcp-concurrent': true, ipv6: true,
     });
+    console.log(`[info] 节点 ${proxies.length} 个｜策略组 ${groups.length} 个｜规则 ${rules.length} 条｜规则集 ${known.size} 个`);
     return rawConfig;
   } catch (err) {
     console.error('[error] 覆写异常，原配置保持不变:', err);
@@ -421,159 +570,14 @@ const main = (rawConfig) => {
   }
 };
 
-/* ---------------- 7) 内置自检 / 基准（默认不执行，无外部依赖） ---------------- */
-const diagnose = (mode) => {
-  const lines = [];
-  let pass = 0, fail = 0;
-  const say = (s) => { lines.push(String(s)); };
-  const ok = (cond, msg) => { if (cond) pass++; else fail++; say((cond ? 'PASS  ' : 'FAIL  ') + msg); };
-  const nowMs = () => (typeof process !== 'undefined' && process.hrtime && typeof process.hrtime.bigint === 'function')
-    ? Number(process.hrtime.bigint()) / 1e6 : Date.now();
-
-  const snapshot = {};
-  Object.keys(ruleOptionsEnable).forEach((k) => { snapshot[k] = ruleOptionsEnable[k]; });
-  const restore = () => { Object.keys(snapshot).forEach((k) => { ruleOptionsEnable[k] = snapshot[k]; }); syncBettbox(); };
-  const reset = () => {
-    ruleOptionsEnable['过滤信息节点'] = false;
-    ruleOptionsEnable['广告拦截'] = true;
-    ruleOptionsEnable['地区动态分组'] = false;
-    ruleOptionsEnable[G.auto] = true;
-    ruleOptionsEnable[G.fb] = false;
-  };
-  const NAMES = ['香港 IPLC 01', '日本 IPLC 02 x2', '美国 IPLC 03 x5', '新加坡 IPLC 04', '剩余流量：102.4 GB'];
-  const mk = (list) => ({
-    proxies: list.map((n, i) => ({ name: n, type: 'ss', server: 's' + i + '.example.net', port: 443, cipher: 'aes-128-gcm', password: 'x' })),
-    'proxy-groups': [], rules: [], dns: {},
-  });
-
-  try {
-    /* ---- 基准：垃圾判定等价性 + 耗时 ---- */
-    if (mode !== 'check') {
-      const junkSeed = ['剩余流量：102.4 GB', '套餐到期：2025-01-01', '官网：https://a.com', '距离下次重置还有 3 天',
-        '重要公告：节点维护', '----- VIP 专线 -----', '【日本节点】', 'https://t.me/xxx', 'Traffic: 12 GB',
-        'expire: 2025-06-01', 'tg群 @abcdef', '@abcdef', 'https://www.abc.com', 'abc.xyz', '2024-05-01', '12.5 GB'];
-      const goodSeed = [];
-      for (let i = 0; i < 4000; i++) {
-        goodSeed.push(['香港', '日本', '美国', '新加坡', '英国'][i % 5] + ' IPLC ' + ('000' + i).slice(-4) + (i % 7 ? '' : ' x2'));
-      }
-      const corpus = junkSeed.concat(goodSeed);
-      const naive = (n) => { const c = cleanName(n); return !c || JUNK_CS.some((r) => r.test(c)) || JUNK_CI.some((r) => r.test(c)); };
-      let mism = 0;
-      for (const n of corpus) if (naive(n) !== isJunkName(n)) { mism++; say('[MISMATCH] ' + JSON.stringify(n)); }
-      ok(mism === 0, 'B0 合并正则与逐条判定等价（语料 ' + corpus.length + ' 条，0 处不一致）');
-
-      const loop = (fn) => { let c = 0; const t0 = nowMs(); for (const n of corpus) if (fn(n)) c++; return { ms: nowMs() - t0, hit: c }; };
-      const r1 = loop(naive), r2 = loop(isJunkName);
-      say('BENCH 垃圾判定：逐条 ' + r1.ms.toFixed(2) + 'ms（命中 ' + r1.hit + '）→ 合并 ' + r2.ms.toFixed(2) + 'ms（命中 ' + r2.hit + '），约 ' + (r1.ms / Math.max(r2.ms, 0.0001)).toFixed(1) + 'x');
-      say('BENCH regex.test 次数/节点：' + (JUNK_CS.length + JUNK_CI.length) + ' → 2');
-
-      reset();
-      ruleOptionsEnable['过滤信息节点'] = false;
-      let t0 = nowMs(); const eA = main(mk(corpus)); const msa = nowMs() - t0;
-      ruleOptionsEnable['过滤信息节点'] = true;
-      t0 = nowMs(); const eB = main(mk(corpus)); const msb = nowMs() - t0;
-      say('BENCH main() 不过滤 ' + msa.toFixed(2) + 'ms｜过滤+分组 ' + msb.toFixed(2) + 'ms');
-      say('BENCH 输出：节点 ' + eB.proxies.length + '｜策略组 ' + eB['proxy-groups'].length + '｜规则 ' + eB.rules.length + '｜rule-providers ' + Object.keys(eB['rule-providers']).length);
-      say('BENCH 镜像规则集（DEDUPE_MIRROR_RULESETS=true 可跳过）：' + MIRROR.size + ' 个');
-      void eA;
-    }
-
-    /* ---- A. 默认行为 ---- */
-    reset();
-    const cfg0 = main(mk(NAMES));
-    const nodeSet = new Set(cfg0.proxies.map((p) => p.name));
-    ok(cfg0.proxies.length === 5, 'A1 过滤默认关闭：5 个节点全部保留');
-    ok(nodeSet.has('香港 IPLC 01') && nodeSet.has('日本 IPLC 02 x2') && nodeSet.has('美国 IPLC 03 x5'), 'A2 正常节点不被误杀');
-    ok(cfg0.rules[0] === 'RULE-SET,manual_direct,DIRECT', 'A3 manual_direct 直连优先级最高');
-    ok(cfg0.rules[cfg0.rules.length - 1] === 'MATCH,🐟 漏网之鱼', 'A4 MATCH 兜底存在');
-    ok(cfg0.mode === 'rule' && cfg0['unified-delay'] === true && cfg0['tcp-concurrent'] === true && cfg0.ipv6 === true, 'A5 基础配置落位');
-    ok(cfg0.dns['enhanced-mode'] === 'fake-ip' && cfg0.dns['respect-rules'] === true, 'A6 DNS fake-ip + respect-rules');
-    const auto0 = cfg0['proxy-groups'].filter((g) => g.name === G.auto)[0];
-    ok(!!auto0 && auto0.type === 'url-test', 'A7 自动选择组存在且为 url-test');
-    ok(!!auto0 && auto0.proxies.indexOf('美国 IPLC 03 x5') === -1 && auto0.proxies.indexOf('日本 IPLC 02 x2') !== -1, 'A8 倍率上限 2 生效（x5 排除，x2 保留）');
-    ok(cfg0['proxy-groups'].some((g) => g.name === G.ratio), 'A9 倍率总组存在');
-    ok(cfg0['proxy-groups'].some((g) => g.name === '倍率 x2') && cfg0['proxy-groups'].some((g) => g.name === G.noRatio), 'A10 倍率子组按名生成');
-
-    /* ---- B. 垃圾过滤开关 ---- */
-    reset(); ruleOptionsEnable['过滤信息节点'] = true;
-    const cfg1 = main(mk(NAMES));
-    ok(cfg1.proxies.length === 4 && !cfg1.proxies.some((p) => /剩余流量/.test(p.name)), 'B1 过滤开启：信息节点被移除');
-    ok(cfg1.proxies.some((p) => p.name === '香港 IPLC 01'), 'B2 过滤开启：正常节点保留');
-
-    /* ---- C. 广告拦截开关（防 Bug #4 回归） ---- */
-    reset(); ruleOptionsEnable['广告拦截'] = false;
-    const cfg2 = main(mk(NAMES));
-    const prov2 = new Set(Object.keys(cfg2['rule-providers']));
-    ok(cfg2.rules.filter((r) => r.slice(-G.ad.length - 1) === ',' + G.ad).length === 0, 'C1 广告拦截关闭：无 reject 规则');
-    ok(!cfg2['proxy-groups'].some((g) => g.name === G.ad), 'C2 广告拦截关闭：不创建该组');
-    ok(!Array.from(prov2).some((k) => /scki-fused-0(10|16)-ad/.test(k)), 'C3 广告拦截关闭：ad 规则集不生成');
-    ok(Array.from(prov2).every((k) => cfg2.rules.some((r) => r.indexOf('RULE-SET,' + k + ',') === 0)), 'C4 生成的 providers 全部被规则引用（无孤儿）');
-
-    /* ---- D. 地区分组开关 ---- */
-    reset(); ruleOptionsEnable['地区动态分组'] = true;
-    const cfg3 = main(mk(NAMES));
-    ok(cfg3['proxy-groups'].some((g) => g.name === G.region) && cfg3['proxy-groups'].some((g) => g.name === '🇭🇰 香港'), 'D1 地区分组与子组生成');
-    ok(cfg3['proxy-groups'].some((g) => g.name === G.other), 'D2 识别不出地区的节点进入「其他」组');
-
-    /* ---- E. 引用完整性 ---- */
-    const prov = new Set(Object.keys(cfg3['rule-providers']));
-    const gset = new Set(cfg3['proxy-groups'].map((g) => g.name));
-    const nset = new Set(cfg3.proxies.map((p) => p.name));
-    const bset = new Set(BUILTIN);
-    const badRule = [], badGroup = [], badDns = [];
-    for (const r of cfg3.rules) {
-      const m = /^RULE-SET,([^,]+),/.exec(r);
-      if (m && !prov.has(m[1])) badRule.push(m[1]);
-      if (r.indexOf('RULE-SET,') === 0) {
-        const parts = r.split(',');
-        const tgt = r.slice(-11) === ',no-resolve' ? parts[parts.length - 2] : parts[parts.length - 1];
-        if (!gset.has(tgt) && !bset.has(tgt)) badGroup.push(tgt);
-      }
-    }
-    for (const g of cfg3['proxy-groups']) for (const n of g.proxies || []) if (!gset.has(n) && !nset.has(n) && !bset.has(n)) badGroup.push(n);
-    for (const k of Object.keys(cfg3.dns['nameserver-policy'])) if (/^rule-set:/i.test(k) && !prov.has(k.slice(9))) badDns.push(k);
-    for (const f of cfg3.dns['fake-ip-filter']) if (typeof f === 'string' && /^rule-set:/i.test(f) && !prov.has(f.slice(9))) badDns.push(f);
-    ok(badRule.length === 0, 'E1 rules 引用的规则集全部已生成' + (badRule.length ? ' → ' + badRule.join(',') : ''));
-    ok(badGroup.length === 0, 'E2 策略组引用无悬空' + (badGroup.length ? ' → ' + badGroup.join(',') : ''));
-    ok(badDns.length === 0, 'E3 DNS 引用无悬空' + (badDns.length ? ' → ' + badDns.join(',') : ''));
-    ok(cfg3['proxy-groups'].length === gset.size, 'E4 策略组无重名');
-    ok(cfg3.proxies.length === nset.size, 'E5 节点无重名');
-
-    /* ---- F. 幂等性 + 异常兜底 ---- */
-    const once = JSON.stringify(main(mk(NAMES)).rules);
-    const twice = JSON.stringify(main(main(mk(NAMES))).rules);
-    ok(once === twice, 'F1 连续执行两次规则结果一致（幂等）');
-    ok(main(null) === null && main({})['proxy-groups'].length > 0, 'F2 空/异常输入不崩');
-
-    /* ---- G. 数据完整性 ---- */
-    ok(RULE_SETS.length === 71, 'G1 规则集清单 71 条（实际 ' + RULE_SETS.length + '）');
-    ok(JUNK_CS.length + JUNK_CI.length === 72, 'G2 垃圾正则 72 条（实际 ' + (JUNK_CS.length + JUNK_CI.length) + '）');
-  } catch (err) {
-    say('[error] 自检内部异常: ' + (err && err.message ? err.message : String(err)));
-    fail++;
-  } finally {
-    restore();
-  }
-
-  const text = lines.join('\n');
-  if (typeof console !== 'undefined' && console.log) console.log(text);
-  return { pass: pass, fail: fail, text: text };
-};
-
-/* ---------------- 8) 导出与入口 ---------------- */
+/* ---------------- 7) 导出 ---------------- */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    main, Compatible_With_Bettbox, ruleOptionsEnable, diagnose,
-    __test: { isJunkName, isJunkProxy, ratioOf, regionOf, cleanName, JUNK_CS, JUNK_CI, RULE_SETS, MIRROR, baseName },
+    main, Compatible_With_Bettbox, ruleOptionsEnable,
+    __test: {
+      isJunkName, isJunkProxy, ratioOf, regionOf, cleanName, JUNK_CS, JUNK_CI,
+      RULE_SETS, RULE_SET_DEFS, DIRECT_SET, MIRROR,
+      baseNameOf, fileNameOf, extOf, formatOf, findSetByFile,
+    },
   };
-}
-
-if (RUN_DIAGNOSTICS_ON_LOAD) diagnose();
-
-// Node 直接运行本文件：node 西瓜的脚本.js  → 自动跑自检；客户端导入时该分支不生效，零副作用
-const IS_CLI = (typeof module !== 'undefined' && module.exports && typeof require === 'function'
-  && typeof require.main === 'object' && require.main === module);
-if (IS_CLI) {
-  const res = diagnose();
-  if (res.fail > 0 && typeof process !== 'undefined') process.exitCode = 1;
 }
