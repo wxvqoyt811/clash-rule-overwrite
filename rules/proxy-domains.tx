@@ -1,0 +1,7 @@
+# 文件名：proxy-domains.tx（仓库根目录，UTF-8 无 BOM）
+# 每行一个，+. 等价于 DOMAIN-SUFFIX：匹配 google.com 和 www.google.com 等所有子域名
+# ----------------------------------
+# 其他 不知道是谁呢
++.ip-api.com
++.geojs.io
+# ----------------------------------
