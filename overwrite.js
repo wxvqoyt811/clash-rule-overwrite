@@ -17,10 +17,19 @@ const G = {
 const BUILTIN = ['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL'];
 
 const ruleOptionsEnable = {
-  [G.auto]: true, [G.fb]: false, 自动测速数量限制: false, 广告拦截: true, 过滤信息节点: false,
-  节点倍率动态分组: true, 倍率分组自动测速: true, 地区动态分组: false, 地区分组自动测速: false,
-  'Google DNS': false, 'Cloudflare DNS': true,
+  [G.auto]: true,
+  [G.fb]: false,
+  自动测速数量限制: false,
+  广告拦截: true,
+  过滤信息节点: false,
+  节点倍率动态分组: true,
+  倍率分组自动测速: true,
+  地区动态分组: false,
+  地区分组自动测速: false,
+  'Google DNS': false,
+  'Cloudflare DNS': true,
 };
+
 const Compatible_With_Bettbox = { ruleOptionsEnable: true, policyGroupOptions: [] };
 const syncBettbox = () => { Compatible_With_Bettbox.policyGroupOptions = Object.keys(ruleOptionsEnable); };
 syncBettbox();
