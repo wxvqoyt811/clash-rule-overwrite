@@ -113,8 +113,8 @@ const JUNK_SERVERS = new Set(['example.com', 'example.org', 'your-server', 'your
 const cleanName = (s) => String(s == null ? '' : s).replace(/[\u200b-\u200f\ufeff\u00ad]/g, '').replace(/\s+/g, ' ').trim();
 const isJunkName = (name) => { const n = cleanName(name); return !n || JUNK_RE[0].test(n) || JUNK_RE[1].test(n); };
 const isJunkProxy = (p) => !p || typeof p.name !== 'string'
-| (typeof p.server === 'string' && JUNK_SERVERS.has(p.server.trim().toLowerCase()))
-| isJunkName(p.name);
+  || (typeof p.server === 'string' && JUNK_SERVERS.has(p.server.trim().toLowerCase()))
+  || isJunkName(p.name);
 
 /* ---------------- 3) 工具 ---------------- */
 const pushTo = (m, k, v) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
@@ -123,8 +123,8 @@ const ratioOf = (name) => {
   const n = String(name == null ? '' : name)
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/．/g, '.');
   const m = n.match(/(?:^|[^A-Za-z0-9])[xX×*Ｘｘ]\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/)
-| n.match(/(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ](?![A-Za-z0-9])/)
-| n.match(/(\d+(?:\.\d+)?)\s*倍/);
+    || n.match(/(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)\s*[xX×*Ｘｘ](?![A-Za-z0-9])/)
+    || n.match(/(\d+(?:\.\d+)?)\s*倍/);
   return m ? parseFloat(m[1]) : null;
 };
 
@@ -155,15 +155,9 @@ const testGroup = (name, proxies, type) => ({
 const sepGroup = (name) => ({ name, type: 'select', proxies: [G.main] });
 
 /* ---------------- 4) 规则集清单 ---------------- */
-/* 保底① 直连清单（已改为 /rules/ 路径） */
 const DIRECT_SET = {
   name: 'manual_direct',
-  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/rules/direct-domains.txt',
-};
-/* 保底② 代理清单（新增：全部走默认代理组 G.main） */
-const PROXY_SET = {
-  name: 'manual_proxy',
-  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/rules/proxy-domains.txt',
+  url: 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt',
 };
 const RAW = 'https://raw.githubusercontent.com/';
 const BASE = {
@@ -386,8 +380,7 @@ const main = (rawConfig) => {
     if (regionGroups.length) groups.push(sepGroup(G.sepC), regionTop, ...regionGroups);
 
     /* 6. 规则 → 反查 providers → 清洗 DNS */
-    /* 顺序：全部规则集 → 保底① manual_direct → 保底② manual_proxy → MATCH（MATCH 必须最后） */
-    const rules = [];
+    const rules = [`RULE-SET,${DIRECT_SET.name},DIRECT`];
     for (const e of RULE_SETS) {
       if (e.target === 'proxy' && !ENABLE_PROXY_RULESETS) continue;
       if (e.target === 'reject' && !adblock) continue;
@@ -395,15 +388,12 @@ const main = (rawConfig) => {
       const target = e.target === 'proxy' ? G.main : (e.target === 'reject' ? G.ad : 'DIRECT');
       rules.push(`RULE-SET,${e.name},${target}${e.behavior === 'ipcidr' && NO_RESOLVE_IPCIDR ? ',no-resolve' : ''}`);
     }
-    rules.push(`RULE-SET,${DIRECT_SET.name},DIRECT`);
-    rules.push(`RULE-SET,${PROXY_SET.name},${G.main}`);
     rules.push(`MATCH,${G.final}`);
 
     const used = new Set();
     for (const r of rules) { const m = /^RULE-SET,([^,]+),/.exec(r); if (m) used.add(m[1]); }
     const providers = {
       [DIRECT_SET.name]: { type: 'http', behavior: 'domain', format: 'text', url: DIRECT_SET.url, path: `./ruleset/${DIRECT_SET.name}.list`, interval: 3600 },
-      [PROXY_SET.name]: { type: 'http', behavior: 'domain', format: 'text', url: PROXY_SET.url, path: `./ruleset/${PROXY_SET.name}.list`, interval: 3600 },
     };
     for (const e of RULE_SETS) {
       if (!used.has(e.name)) continue;
@@ -494,11 +484,8 @@ const diagnose = (mode) => {
     const nodeSet = new Set(cfg0.proxies.map((p) => p.name));
     ok(cfg0.proxies.length === 5, 'A1 过滤默认关闭：5 个节点全部保留');
     ok(nodeSet.has('香港 IPLC 01') && nodeSet.has('日本 IPLC 02 x2') && nodeSet.has('美国 IPLC 03 x5'), 'A2 正常节点不被误杀');
-    const lastIdx = cfg0.rules.length - 1;
-    ok(cfg0.rules[lastIdx - 2] === `RULE-SET,${DIRECT_SET.name},DIRECT`
-      && cfg0.rules[lastIdx - 1] === `RULE-SET,${PROXY_SET.name},${G.main}`
-      && cfg0.rules[lastIdx] === `MATCH,${G.final}`,
-      'A3 两条保底规则位于规则末尾（manual_direct→DIRECT、manual_proxy→默认代理），MATCH 最后');
+    ok(cfg0.rules[0] === 'RULE-SET,manual_direct,DIRECT', 'A3 manual_direct 直连优先级最高');
+    ok(cfg0.rules[cfg0.rules.length - 1] === 'MATCH,🐟 漏网之鱼', 'A4 MATCH 兜底存在');
     ok(cfg0.mode === 'rule' && cfg0['unified-delay'] === true && cfg0['tcp-concurrent'] === true && cfg0.ipv6 === true, 'A5 基础配置落位');
     ok(cfg0.dns['enhanced-mode'] === 'fake-ip' && cfg0.dns['respect-rules'] === true, 'A6 DNS fake-ip + respect-rules');
     const auto0 = cfg0['proxy-groups'].filter((g) => g.name === G.auto)[0];
@@ -506,8 +493,6 @@ const diagnose = (mode) => {
     ok(!!auto0 && auto0.proxies.indexOf('美国 IPLC 03 x5') === -1 && auto0.proxies.indexOf('日本 IPLC 02 x2') !== -1, 'A8 倍率上限 2 生效（x5 排除，x2 保留）');
     ok(cfg0['proxy-groups'].some((g) => g.name === G.ratio), 'A9 倍率总组存在');
     ok(cfg0['proxy-groups'].some((g) => g.name === '倍率 x2') && cfg0['proxy-groups'].some((g) => g.name === G.noRatio), 'A10 倍率子组按名生成');
-    ok(!!cfg0['rule-providers'][DIRECT_SET.name] && cfg0['rule-providers'][DIRECT_SET.name].url === DIRECT_SET.url, 'A11 manual_direct provider URL 已用 /rules/ 新地址');
-    ok(!!cfg0['rule-providers'][PROXY_SET.name] && cfg0['rule-providers'][PROXY_SET.name].url === PROXY_SET.url, 'A12 manual_proxy provider 已生成');
 
     /* ---- B. 垃圾过滤开关 ---- */
     reset(); ruleOptionsEnable['过滤信息节点'] = true;
@@ -579,7 +564,7 @@ const diagnose = (mode) => {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     main, Compatible_With_Bettbox, ruleOptionsEnable, diagnose,
-    __test: { isJunkName, isJunkProxy, ratioOf, regionOf, cleanName, JUNK_CS, JUNK_CI, RULE_SETS, MIRROR, baseName, DIRECT_SET, PROXY_SET },
+    __test: { isJunkName, isJunkProxy, ratioOf, regionOf, cleanName, JUNK_CS, JUNK_CI, RULE_SETS, MIRROR, baseName },
   };
 }
 
