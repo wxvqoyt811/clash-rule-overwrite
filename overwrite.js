@@ -184,7 +184,7 @@ const makeRng = () => {
 };
 
 /* ---------------- 4) 规则集清单（一条规则 = 一条链接，名称 = 文件名） ---------------- */
-const DIRECT_SET_URL = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt';
+const DIRECT_SET_URL = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/rules/direct-domains.txt';
 // [新增] 广告拦截误判救回规则集：内部域名全部走默认代理（G.main），用于被广告规则误伤时仍可访问
 const PROXY_SET_URL = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/rules/proxy-domains.txt';
 
