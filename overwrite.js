@@ -185,6 +185,8 @@ const makeRng = () => {
 
 /* ---------------- 4) 规则集清单（一条规则 = 一条链接，名称 = 文件名） ---------------- */
 const DIRECT_SET_URL = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/direct-domains.txt';
+// [新增] 广告拦截误判救回规则集：内部域名全部走默认代理（G.main），用于被广告规则误伤时仍可访问
+const PROXY_SET_URL = 'https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/rules/proxy-domains.txt';
 
 const FORMAT_BY_EXT = { yaml: 'yaml', yml: 'yaml', list: 'text', txt: 'text', mrs: 'mrs' };
 const EXT_BY_FORMAT = { yaml: 'yaml', text: 'list', mrs: 'mrs' };
@@ -315,6 +317,8 @@ const buildRuleSets = (defs, reserved) => {
 
 const DIRECT_SET = buildRuleSets([{ url: DIRECT_SET_URL, target: 'direct', behavior: 'domain' }])[0];
 const RULE_SETS = buildRuleSets(RULE_SET_DEFS, [DIRECT_SET.name]);
+// [新增] proxy-domains.txt：behavior=domain（+. 前缀等价 DOMAIN-SUFFIX），target=proxy（走默认代理）
+const PROXY_SET = buildRuleSets([{ url: PROXY_SET_URL, target: 'proxy', behavior: 'domain' }])[0];
 
 // 按「链接里的文件名」反查规则集（DNS 引用、镜像判重都靠它，避免任何硬编码名）
 const findSetByFile = (file) => {
@@ -322,6 +326,7 @@ const findSetByFile = (file) => {
   let i;
   for (i = 0; i < RULE_SETS.length; i++) if (fileNameOf(RULE_SETS[i].url).toLowerCase() === key) return RULE_SETS[i];
   if (fileNameOf(DIRECT_SET.url).toLowerCase() === key) return DIRECT_SET;
+  if (fileNameOf(PROXY_SET.url).toLowerCase() === key) return PROXY_SET;
   return null;
 };
 // 同名 .yaml / .list 镜像（仅在 DEDUPE_MIRROR_RULESETS=true 时才允许跳过 .list）
@@ -542,7 +547,12 @@ const main = (rawConfig) => {
     };
 
     addProvider(DIRECT_SET, 3600);
-    const rules = [`RULE-SET,${DIRECT_SET.name},DIRECT`];
+    // [新增] 放在 DIRECT 之后、所有广告规则之前，保证优先于广告拦截规则命中，实现误判救回
+    addProvider(PROXY_SET, 3600);
+    const rules = [
+      `RULE-SET,${DIRECT_SET.name},DIRECT`,
+      `RULE-SET,${PROXY_SET.name},${G.main}`,
+    ];
     for (const e of RULE_SETS) {
       if (e.target === 'proxy' && !ENABLE_PROXY_RULESETS) continue;
       if (e.target === 'reject' && !adblock) continue;
@@ -585,7 +595,7 @@ if (typeof module !== 'undefined' && module.exports) {
     main, Compatible_With_Bettbox, ruleOptionsEnable,
     __test: {
       isJunkName, isJunkProxy, ratioOf, regionOf, cleanName, JUNK_CS, JUNK_CI,
-      RULE_SETS, RULE_SET_DEFS, DIRECT_SET, MIRROR,
+      RULE_SETS, RULE_SET_DEFS, DIRECT_SET, PROXY_SET, PROXY_SET_URL, MIRROR,
       baseNameOf, fileNameOf, extOf, formatOf, findSetByFile,
     },
   };
