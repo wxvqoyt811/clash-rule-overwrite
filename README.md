@@ -47,9 +47,14 @@
 
 ## 🚀 快速开始
 
-1. 将 `overwrite.js` 放入 Bettbox 的覆写脚本位置。
-2. 订阅覆写时选择该脚本，应用后生效。
-3. 需要开关的功能可在 Bettbox 客户端「其他功能」面板中切换，无需改文件。
+1. 打开 APP，点击右下角「更多」。
+2. 点击「覆写脚本」，再点右下角「➕」。
+3. 选择「通过 URL 导入」，粘贴链接：
+
+   ``` https://raw.githubusercontent.com/wxvqoyt811/clash-rule-overwrite/refs/heads/main/overwrite.js` ```
+
+4. 订阅覆写时选择该脚本，应用后生效。
+5. 需要开关的功能可在 Bettbox 客户端「其他功能」面板中切换，无需改文件。
 
 > 💡 仅包含 `proxy-providers`、没有 `proxies` 的订阅：脚本会记录告警并跳过分组改写，避免生成悬空引用。
 
